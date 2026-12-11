@@ -12,6 +12,7 @@ import {
   type CurveGuide,
   type EdgeHandles,
   type EdgeKey,
+  type GuideDirection,
   type GuidePointKey,
 } from "../../vision/curve";
 
@@ -22,10 +23,12 @@ interface CornerEditorProps {
   quad: Quad;
   edges: EdgeHandles;
   guides: CurveGuide[];
+  verticalGuides: CurveGuide[];
   showGrid: boolean;
   onChange: (quad: Quad) => void;
   onEdges: (edges: EdgeHandles) => void;
   onGuides: (guides: CurveGuide[]) => void;
+  onVerticalGuides: (guides: CurveGuide[]) => void;
 }
 
 const CORNER_LABELS = [
@@ -43,13 +46,42 @@ const EDGE_NAMES: Record<EdgeKey, string> = {
 };
 
 const GUIDE_POINT_KEYS: GuidePointKey[] = ["left", "middle", "right"];
-const GUIDE_POINT_NAMES: Record<GuidePointKey, string> = {
-  left: "punto izquierdo",
-  middle: "punto central",
-  right: "punto derecho",
+const GUIDE_POINT_NAMES: Record<
+  GuideDirection,
+  Record<GuidePointKey, string>
+> = {
+  horizontal: {
+    left: "punto izquierdo",
+    middle: "punto central",
+    right: "punto derecho",
+  },
+  vertical: {
+    left: "punto superior",
+    middle: "punto central",
+    right: "punto inferior",
+  },
+};
+
+const GUIDE_STYLE: Record<
+  GuideDirection,
+  { line: string; fill: string; stroke: string; label: string }
+> = {
+  horizontal: {
+    line: "#fbbf24",
+    fill: "#fff7ed",
+    stroke: "#d97706",
+    label: "Guía",
+  },
+  vertical: {
+    line: "#38bdf8",
+    fill: "#f0f9ff",
+    stroke: "#0284c7",
+    label: "Guía vertical",
+  },
 };
 
 interface GuideHandle {
+  direction: GuideDirection;
   line: number;
   key: GuidePointKey;
 }
@@ -66,10 +98,12 @@ export function CornerEditor({
   quad,
   edges,
   guides,
+  verticalGuides,
   showGrid,
   onChange,
   onEdges,
   onGuides,
+  onVerticalGuides,
 }: CornerEditorProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const draggingRef = useRef<Dragging | null>(null);
@@ -110,11 +144,18 @@ export function CornerEditor({
     onEdges({ ...edges, [key]: point });
   };
 
-  const moveGuidePoint = ({ line, key }: GuideHandle, point: Point) => {
-    const next = guides.map((current, index) =>
+  const guidesOf = (direction: GuideDirection) =>
+    direction === "horizontal" ? guides : verticalGuides;
+
+  const moveGuidePoint = (
+    { direction, line, key }: GuideHandle,
+    point: Point,
+  ) => {
+    const next = guidesOf(direction).map((current, index) =>
       index === line ? { ...current, [key]: point } : current,
     );
-    onGuides(next);
+    if (direction === "horizontal") onGuides(next);
+    else onVerticalGuides(next);
   };
 
   const handleMove = (event: ReactPointerEvent<SVGSVGElement>) => {
@@ -183,7 +224,10 @@ export function CornerEditor({
     handle: GuideHandle,
     event: React.KeyboardEvent<SVGCircleElement>,
   ) => {
-    const next = keyMove(guides[handle.line][handle.key], event);
+    const next = keyMove(
+      guidesOf(handle.direction)[handle.line][handle.key],
+      event,
+    );
     if (next) moveGuidePoint(handle, next);
   };
 
@@ -339,68 +383,90 @@ export function CornerEditor({
 
           {/* Las líneas guía van al final: quedan por encima del marco y de sus
             puntos, así sus tres puntos siempre se pueden agarrar. */}
-          <g data-guides="">
-            {guides.map((line, lineIndex) => {
-              const control = guideControl(line);
-              return (
-                <path
-                  key={`guide-${lineIndex}`}
-                  data-guide={lineIndex + 1}
-                  pointerEvents="none"
-                  d={`M ${line.left.x} ${line.left.y} Q ${control.x} ${control.y} ${line.right.x} ${line.right.y}`}
-                  fill="none"
-                  stroke="#fbbf24"
-                  strokeWidth={stroke * 0.7}
-                  strokeDasharray={`${unit} ${unit * 0.7}`}
-                  strokeLinecap="round"
-                />
-              );
-            })}
+          {(["vertical", "horizontal"] as GuideDirection[]).map((direction) => {
+            const lines = guidesOf(direction);
+            const style = GUIDE_STYLE[direction];
+            const lineAttribute =
+              direction === "horizontal" ? "data-guide" : "data-vguide";
+            return (
+              <g
+                key={direction}
+                data-guides={direction === "horizontal" ? "" : undefined}
+                data-vguides={direction === "vertical" ? "" : undefined}
+              >
+                {lines.map((line, lineIndex) => {
+                  const control = guideControl(line);
+                  return (
+                    <path
+                      key={`${direction}-${lineIndex}`}
+                      {...{ [lineAttribute]: lineIndex + 1 }}
+                      pointerEvents="none"
+                      d={`M ${line.left.x} ${line.left.y} Q ${control.x} ${control.y} ${line.right.x} ${line.right.y}`}
+                      fill="none"
+                      stroke={style.line}
+                      strokeWidth={stroke * 0.7}
+                      strokeDasharray={`${unit} ${unit * 0.7}`}
+                      strokeLinecap="round"
+                    />
+                  );
+                })}
 
-            {guides.map((line, lineIndex) =>
-              GUIDE_POINT_KEYS.map((key) => {
-                const point = line[key];
-                const handle: GuideHandle = { line: lineIndex, key };
-                return (
-                  <g key={`guide-${lineIndex}-${key}`}>
-                    <circle
-                      cx={point.x}
-                      cy={point.y}
-                      r={unit * 0.8}
-                      fill="#fff7ed"
-                      stroke="#d97706"
-                      strokeWidth={stroke}
-                      className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
-                    />
-                    <circle
-                      cx={point.x}
-                      cy={point.y}
-                      r={unit * 1.9}
-                      fill="transparent"
-                      role="slider"
-                      aria-label={`Guía ${lineIndex + 1}, ${GUIDE_POINT_NAMES[key]}`}
-                      aria-valuemin={-margin}
-                      aria-valuemax={Math.round(height + margin)}
-                      aria-valuenow={Math.round(point.y)}
-                      aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
-                      tabIndex={0}
-                      className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
-                      onPointerDown={(event) =>
-                        startDragging(event, { kind: "guide", handle })
-                      }
-                      onKeyDown={(event) => handleGuideKey(handle, event)}
-                    />
-                  </g>
-                );
-              }),
-            )}
-          </g>
+                {lines.map((line, lineIndex) =>
+                  GUIDE_POINT_KEYS.map((key) => {
+                    const point = line[key];
+                    const handle: GuideHandle = {
+                      direction,
+                      line: lineIndex,
+                      key,
+                    };
+                    const horizontal = direction === "horizontal";
+                    return (
+                      <g key={`${direction}-${lineIndex}-${key}`}>
+                        <circle
+                          cx={point.x}
+                          cy={point.y}
+                          r={unit * 0.8}
+                          fill={style.fill}
+                          stroke={style.stroke}
+                          strokeWidth={stroke}
+                          className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
+                        />
+                        <circle
+                          cx={point.x}
+                          cy={point.y}
+                          r={unit * 1.9}
+                          fill="transparent"
+                          role="slider"
+                          aria-label={`${style.label} ${lineIndex + 1}, ${GUIDE_POINT_NAMES[direction][key]}`}
+                          aria-valuemin={-margin}
+                          aria-valuemax={Math.round(
+                            (horizontal ? height : width) + margin,
+                          )}
+                          aria-valuenow={Math.round(
+                            horizontal ? point.y : point.x,
+                          )}
+                          aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
+                          tabIndex={0}
+                          className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
+                          onPointerDown={(event) =>
+                            startDragging(event, { kind: "guide", handle })
+                          }
+                          onKeyDown={(event) => handleGuideKey(handle, event)}
+                        />
+                      </g>
+                    );
+                  }),
+                )}
+              </g>
+            );
+          })}
         </svg>
       </div>
       <p className="mt-2 px-3 text-center text-[11px] font-medium text-ink/55">
         Ajusta las esquinas; si el papel está curvado, arrastra los rombos de
-        los bordes o agrega líneas guía. Puedes llevar un punto al borde oscuro
-        si la esquina queda fuera de la foto.
+        los bordes o agrega líneas guía: cada una quedará recta en el resultado,
+        horizontal o vertical. Puedes llevar un punto al borde oscuro si la
+        esquina queda fuera de la foto.
       </p>
     </div>
   );
