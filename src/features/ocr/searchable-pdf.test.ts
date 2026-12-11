@@ -9,7 +9,11 @@ import {
   normalizeOcrText,
 } from "./searchable-pdf";
 
-async function sampleJpeg(): Promise<{ blob: Blob; width: number; height: number }> {
+async function sampleJpeg(): Promise<{
+  blob: Blob;
+  width: number;
+  height: number;
+}> {
   const buffer = await sharp({
     create: {
       width: 800,
@@ -38,6 +42,21 @@ const ocr: OcrResult = {
 };
 
 describe("buildSearchablePdf", () => {
+  it("con una hoja A4 ya compuesta usa su tamaño y la imagen ocupa toda la página", async () => {
+    const image = await sampleJpeg();
+    const blob = await buildSearchablePdf(
+      { ...image, page: { width: 841.89, height: 595.28 } },
+      null,
+      "Horizontal",
+    );
+    const pdf = await PDFDocument.load(
+      new Uint8Array(await blob.arrayBuffer()),
+    );
+    const page = pdf.getPage(0);
+    expect(Math.round(page.getWidth())).toBe(842);
+    expect(Math.round(page.getHeight())).toBe(595);
+  });
+
   it("genera un PDF A4 con la imagen y la capa de texto", async () => {
     const image = await sampleJpeg();
     const blob = await buildSearchablePdf(image, ocr, "Prueba");
@@ -92,7 +111,9 @@ describe("buildSearchablePdf", () => {
     expect(blob.size).toBeGreaterThan(1000);
     expect(elapsed).toBeLessThan(2000);
 
-    const pdf = await PDFDocument.load(new Uint8Array(await blob.arrayBuffer()));
+    const pdf = await PDFDocument.load(
+      new Uint8Array(await blob.arrayBuffer()),
+    );
     expect(pdf.getPageCount()).toBe(1);
     expect(Math.round(pdf.getPage(0).getWidth())).toBe(595);
     expect(Math.round(pdf.getPage(0).getHeight())).toBe(842);

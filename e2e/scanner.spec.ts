@@ -210,8 +210,10 @@ test("usa cuadrícula, bordes curvos, guías opcionales, PDF directo y JPG A4", 
     timeout: 90_000,
   });
 
-  await page.getByLabel(/Ajustar a A4/i).check();
-  await expect(page.getByText("2480 × 3508 px · A4")).toBeVisible();
+  await page.getByLabel(/Encuadrar en hoja A4/i).check();
+  await expect(
+    page.getByText("2480 × 3508 px · A4 vertical · 300 ppp"),
+  ).toBeVisible();
 
   const pdfDownload = page.waitForEvent("download", { timeout: 90_000 });
   const started = Date.now();
@@ -761,4 +763,117 @@ test("acabado documento: fondo blanco parejo en una foto con sombra, ajustes y d
     data.reduce((sum, value) => sum + value, 0) /
     (info.width * info.height * info.channels);
   expect(mean).toBeGreaterThan(240);
+});
+
+test("encuadra la hoja enderezada en A4 con márgenes elegidos y lo recuerda", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+
+  await scanDocument(page);
+
+  // Por defecto A4 está apagado y la vista previa es la imagen sola.
+  const a4Toggle = page.getByLabel(/Encuadrar en hoja A4/i);
+  await expect(a4Toggle).not.toBeChecked();
+  await expect(page.getByTestId("a4-page")).toHaveCount(0);
+
+  await a4Toggle.check();
+  const pageBox = page.getByTestId("a4-page");
+  await expect(pageBox).toBeVisible();
+  await expect(page.getByText(/A4 vertical · 300 ppp/)).toBeVisible();
+
+  const panel = page.getByTestId("a4-panel");
+  await panel.getByRole("button", { name: "Amplio 20 mm" }).click();
+  await expect(
+    panel.getByRole("button", { name: "Amplio 20 mm" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  await panel.getByLabel("Márgenes iguales").uncheck();
+  await panel.getByLabel("Superior en milímetros").fill("30");
+  await panel.getByLabel("Izquierdo en milímetros").fill("5");
+  await panel
+    .getByRole("group", { name: "Orientación" })
+    .getByRole("button", { name: "Horizontal" })
+    .click();
+  await panel
+    .getByRole("group", { name: "Resolución" })
+    .getByRole("button", { name: "150 ppp" })
+    .click();
+
+  await expect(
+    page.getByText("1754 × 1240 px · A4 horizontal · 150 ppp"),
+  ).toBeVisible();
+  await expect(pageBox).toHaveAttribute("data-orientation", "landscape");
+
+  // Los márgenes dibujados en la vista previa están en su sitio.
+  const sheet = await pageBox.boundingBox();
+  const margins = await page.getByTestId("a4-margins").boundingBox();
+  if (!sheet || !margins) throw new Error("La hoja A4 no es visible");
+  expect(sheet.width / sheet.height).toBeCloseTo(297 / 210, 1);
+  expect((margins.x - sheet.x) / sheet.width).toBeCloseTo(5 / 297, 2);
+  expect((margins.y - sheet.y) / sheet.height).toBeCloseTo(30 / 210, 2);
+  expect(
+    (sheet.x + sheet.width - margins.x - margins.width) / sheet.width,
+  ).toBeCloseTo(20 / 297, 2);
+  await page.screenshot({
+    path: test.info().outputPath("a4-margenes.png"),
+    fullPage: true,
+  });
+
+  // JPG: hoja A4 real a 150 ppp y franja superior de 30 mm en blanco.
+  const jpgDownload = page.waitForEvent("download", { timeout: 90_000 });
+  await page.getByRole("button", { name: /^Guardar JPG$/i }).click();
+  const jpgPath = test.info().outputPath("a4-horizontal.jpg");
+  await (await jpgDownload).saveAs(jpgPath);
+  const metadata = await sharp(jpgPath).metadata();
+  expect(metadata.width).toBe(1754);
+  expect(metadata.height).toBe(1240);
+  expect(metadata.density).toBe(150);
+  const topBand = await sharp(jpgPath)
+    .extract({ left: 0, top: 0, width: 1754, height: 170 })
+    .raw()
+    .toBuffer();
+  expect(
+    topBand.reduce((low, value) => Math.min(low, value), 255),
+  ).toBeGreaterThanOrEqual(240);
+
+  // PDF: página A4 horizontal (842 × 595 puntos).
+  const pdfDownload = page.waitForEvent("download", { timeout: 90_000 });
+  await page.getByRole("button", { name: /^Guardar PDF$/i }).click();
+  const pdfPath = test.info().outputPath("a4-horizontal.pdf");
+  await (await pdfDownload).saveAs(pdfPath);
+  const { PDFDocument } = await import("pdf-lib");
+  const pdf = await PDFDocument.load(await readFile(pdfPath));
+  const pdfPage = pdf.getPage(0);
+  expect(Math.round(pdfPage.getWidth())).toBe(842);
+  expect(Math.round(pdfPage.getHeight())).toBe(595);
+
+  // Deshacer vuelve a la resolución anterior.
+  await page.getByRole("button", { name: "Deshacer" }).click();
+  await expect(
+    page.getByText("3508 × 2480 px · A4 horizontal · 300 ppp"),
+  ).toBeVisible();
+
+  // «Ver original» mantiene la hoja A4 en pantalla.
+  const original = page.getByRole("button", { name: "Ver original" });
+  await original.hover();
+  await page.mouse.down();
+  await expect(
+    page.getByAltText("Documento enderezado sin mejoras"),
+  ).toBeVisible();
+  await expect(pageBox).toBeVisible();
+  await page.mouse.up();
+
+  // En un nuevo escaneo se recuerda la última elección.
+  await scanDocument(page);
+  await expect(page.getByLabel(/Encuadrar en hoja A4/i)).toBeChecked();
+  await expect(
+    page.getByText("3508 × 2480 px · A4 horizontal · 300 ppp"),
+  ).toBeVisible();
+  await expect(
+    page.getByTestId("a4-panel").getByLabel("Superior en milímetros"),
+  ).toHaveValue("30");
+
+  await page.getByLabel(/Encuadrar en hoja A4/i).uncheck();
+  await expect(page.getByTestId("a4-page")).toHaveCount(0);
 });
