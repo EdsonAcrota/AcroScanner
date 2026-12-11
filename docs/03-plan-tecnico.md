@@ -50,9 +50,9 @@ AcroScanner/
 
 **Flujo de escaneo:** captura/importación → original a OPFS → detección en worker (640 px, Canny + contornos + `approxPolyDP`, fallback `minAreaRect`) → editor de 4 esquinas → warp con `getPerspectiveTransform` y tamaño según lados → vista previa de filtros → guardar `result.jpg` + `thumbnail.jpg` + `process.info` → OCR → índice de búsqueda → exportar.
 
-**Filtros v1:** Original, Photo (niveles con black/white point), Docs (CLAHE + normalización de fondo), Notebloc (umbral adaptativo más agresivo); selector Color / B-N. Todo determinista y con parámetros persistidos por página.
+**Filtros v1:** Original, Photo (niveles con black/white point), Docs (CLAHE + normalización de fondo), Nítido (umbral adaptativo más agresivo); selector Color / B-N. Todo determinista y con parámetros persistidos por página.
 
-**PDF:** tamaños A4/Letter/A3/A5/Legal, orientación, márgenes y modo ajustar/rellenar. Se incrusta el JPEG y, si hay OCR, una capa de texto invisible escalada por línea/palabra para que el PDF sea buscable (mejora sobre Notebloc, que exporta solo imagen).
+**PDF:** tamaños A4/Letter/A3/A5/Legal, orientación, márgenes y modo ajustar/rellenar. Se incrusta el JPEG y, si hay OCR, una capa de texto invisible escalada por línea/palabra para que el PDF sea buscable.
 
 ## 4. Modelo de datos
 

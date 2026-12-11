@@ -30,7 +30,7 @@
 |---|---|
 | Node / npm | 24.22.1 / 11.x |
 | JDK Gradle | Temurin 21.0.13.1+2 (`tools/jdk21/`) |
-| JDK sdkmanager/JADX | Temurin 17.0.18+8 (`tools/jdk17/`) |
+| JDK sdkmanager | Temurin 17.0.18+8 (`tools/jdk17/`) |
 | Android SDK | `tools/android-sdk/` (platform 37.0, build-tools 37.0.0 y 36.0.0, platform-tools 37.0.3) |
 | Gradle / AGP | 9.8.2 / 9.4.1 |
 
@@ -51,4 +51,4 @@
 
 ## Siguiente: M1
 
-Captura/importación, detección de bordes y editor de esquinas, corrección de perspectiva, filtros Original/Photo/Docs/Notebloc, guardado de original y resultado. La cámara nativa de Capacitor se activa en esta fase.
+Captura/importación, detección de bordes y editor de esquinas, corrección de perspectiva, filtros Original/Photo/Docs/Nítido, guardado de original y resultado. La cámara nativa de Capacitor se activa en esta fase.

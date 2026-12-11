@@ -1,8 +1,12 @@
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { clampPoint, type Point, type Quad } from "../../vision/geometry";
 import {
+  EDGE_KEYS,
+  framePath,
   guideControl,
-  type CurveGuides,
+  type CurveGuide,
+  type EdgeHandles,
+  type EdgeKey,
   type GuidePointKey,
 } from "../../vision/curve";
 
@@ -11,10 +15,12 @@ interface CornerEditorProps {
   width: number;
   height: number;
   quad: Quad;
-  guides: CurveGuides;
+  edges: EdgeHandles;
+  guides: CurveGuide[];
   showGrid: boolean;
   onChange: (quad: Quad) => void;
-  onGuides: (guides: CurveGuides) => void;
+  onEdges: (edges: EdgeHandles) => void;
+  onGuides: (guides: CurveGuide[]) => void;
 }
 
 const CORNER_LABELS = [
@@ -24,7 +30,13 @@ const CORNER_LABELS = [
   "Esquina inferior izquierda",
 ];
 
-const GUIDE_NAMES = ["superior", "inferior"] as const;
+const EDGE_NAMES: Record<EdgeKey, string> = {
+  top: "superior",
+  right: "derecho",
+  bottom: "inferior",
+  left: "izquierdo",
+};
+
 const GUIDE_POINT_KEYS: GuidePointKey[] = ["left", "middle", "right"];
 const GUIDE_POINT_NAMES: Record<GuidePointKey, string> = {
   left: "punto izquierdo",
@@ -33,23 +45,29 @@ const GUIDE_POINT_NAMES: Record<GuidePointKey, string> = {
 };
 
 interface GuideHandle {
-  line: 0 | 1;
+  line: number;
   key: GuidePointKey;
 }
+
+type Dragging =
+  | { kind: "corner"; index: number }
+  | { kind: "edge"; key: EdgeKey }
+  | { kind: "guide"; handle: GuideHandle };
 
 export function CornerEditor({
   src,
   width,
   height,
   quad,
+  edges,
   guides,
   showGrid,
   onChange,
+  onEdges,
   onGuides,
 }: CornerEditorProps) {
   const svgRef = useRef<SVGSVGElement>(null);
-  const draggingRef = useRef<number | null>(null);
-  const draggingGuideRef = useRef<GuideHandle | null>(null);
+  const draggingRef = useRef<Dragging | null>(null);
 
   const unit = Math.max(10, Math.min(width, height) * 0.024);
   const stroke = Math.max(3, unit * 0.16);
@@ -76,30 +94,39 @@ export function CornerEditor({
     onChange(next);
   };
 
+  const moveEdge = (key: EdgeKey, point: Point) => {
+    onEdges({ ...edges, [key]: point });
+  };
+
   const moveGuidePoint = ({ line, key }: GuideHandle, point: Point) => {
     const next = guides.map((current, index) =>
       index === line ? { ...current, [key]: point } : current,
-    ) as CurveGuides;
+    );
     onGuides(next);
   };
 
   const handleMove = (event: ReactPointerEvent<SVGSVGElement>) => {
-    const guide = draggingGuideRef.current;
-    if (guide) {
-      event.preventDefault();
-      moveGuidePoint(guide, pointFromEvent(event));
-      return;
-    }
-
-    const index = draggingRef.current;
-    if (index === null) return;
+    const dragging = draggingRef.current;
+    if (!dragging) return;
     event.preventDefault();
-    moveCorner(index, pointFromEvent(event));
+    const point = pointFromEvent(event);
+    if (dragging.kind === "corner") moveCorner(dragging.index, point);
+    else if (dragging.kind === "edge") moveEdge(dragging.key, point);
+    else moveGuidePoint(dragging.handle, point);
+  };
+
+  const startDragging = (
+    event: ReactPointerEvent<SVGCircleElement | SVGRectElement>,
+    dragging: Dragging,
+  ) => {
+    event.preventDefault();
+    event.stopPropagation();
+    draggingRef.current = dragging;
+    event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   const stopDragging = () => {
     draggingRef.current = null;
-    draggingGuideRef.current = null;
   };
 
   const keyMove = (
@@ -129,6 +156,14 @@ export function CornerEditor({
   ) => {
     const next = keyMove(quad[index], event);
     if (next) moveCorner(index, next);
+  };
+
+  const handleEdgeKey = (
+    key: EdgeKey,
+    event: React.KeyboardEvent<SVGCircleElement>,
+  ) => {
+    const next = keyMove(edges[key], event);
+    if (next) moveEdge(key, next);
   };
 
   const handleGuideKey = (
@@ -182,8 +217,9 @@ export function CornerEditor({
           </g>
         )}
 
-        <polygon
-          points={quad.map((point) => `${point.x},${point.y}`).join(" ")}
+        <path
+          data-frame=""
+          d={framePath(quad, edges)}
           fill="rgba(45, 212, 191, 0.18)"
           stroke="#fbbf24"
           strokeWidth={stroke}
@@ -195,7 +231,7 @@ export function CornerEditor({
           return (
             <path
               key={`guide-${lineIndex}`}
-              data-guide={GUIDE_NAMES[lineIndex]}
+              data-guide={lineIndex + 1}
               pointerEvents="none"
               d={`M ${line.left.x} ${line.left.y} Q ${control.x} ${control.y} ${line.right.x} ${line.right.y}`}
               fill="none"
@@ -210,10 +246,7 @@ export function CornerEditor({
         {guides.map((line, lineIndex) =>
           GUIDE_POINT_KEYS.map((key) => {
             const point = line[key];
-            const handle: GuideHandle = {
-              line: lineIndex as 0 | 1,
-              key,
-            };
+            const handle: GuideHandle = { line: lineIndex, key };
             return (
               <g key={`guide-${lineIndex}-${key}`}>
                 <circle
@@ -231,25 +264,65 @@ export function CornerEditor({
                   r={unit * 1.9}
                   fill="transparent"
                   role="slider"
-                  aria-label={`Guía ${GUIDE_NAMES[lineIndex]}, ${GUIDE_POINT_NAMES[key]}`}
+                  aria-label={`Guía ${lineIndex + 1}, ${GUIDE_POINT_NAMES[key]}`}
                   aria-valuemin={0}
                   aria-valuemax={Math.round(height)}
                   aria-valuenow={Math.round(point.y)}
                   aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
                   tabIndex={0}
                   className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
-                  onPointerDown={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    draggingGuideRef.current = handle;
-                    event.currentTarget.setPointerCapture(event.pointerId);
-                  }}
+                  onPointerDown={(event) =>
+                    startDragging(event, { kind: "guide", handle })
+                  }
                   onKeyDown={(event) => handleGuideKey(handle, event)}
                 />
               </g>
             );
           }),
         )}
+
+        {EDGE_KEYS.map((key) => {
+          const point = edges[key];
+          const size = unit * 1.3;
+          return (
+            <g key={`edge-${key}`}>
+              <rect
+                x={point.x - size / 2}
+                y={point.y - size / 2}
+                width={size}
+                height={size}
+                rx={size * 0.2}
+                transform={`rotate(45 ${point.x} ${point.y})`}
+                fill="#ecfeff"
+                stroke="#0f766e"
+                strokeWidth={stroke}
+                className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
+              />
+              <circle
+                cx={point.x}
+                cy={point.y}
+                r={unit * 1.9}
+                fill="transparent"
+                role="slider"
+                aria-label={`Curvatura del borde ${EDGE_NAMES[key]}`}
+                aria-valuemin={0}
+                aria-valuemax={Math.round(
+                  key === "left" || key === "right" ? width : height,
+                )}
+                aria-valuenow={Math.round(
+                  key === "left" || key === "right" ? point.x : point.y,
+                )}
+                aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
+                tabIndex={0}
+                className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
+                onPointerDown={(event) =>
+                  startDragging(event, { kind: "edge", key })
+                }
+                onKeyDown={(event) => handleEdgeKey(key, event)}
+              />
+            </g>
+          );
+        })}
 
         {quad.map((point, index) => (
           <g key={index}>
@@ -281,12 +354,9 @@ export function CornerEditor({
               aria-valuenow={Math.round(point.x + point.y)}
               tabIndex={0}
               className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
-              onPointerDown={(event) => {
-                event.preventDefault();
-                event.stopPropagation();
-                draggingRef.current = index;
-                event.currentTarget.setPointerCapture(event.pointerId);
-              }}
+              onPointerDown={(event) =>
+                startDragging(event, { kind: "corner", index })
+              }
               onKeyDown={(event) => handleKey(index, event)}
             />
           </g>
@@ -294,7 +364,8 @@ export function CornerEditor({
       </svg>
 
       <p className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink/70 to-transparent px-3 pb-2 pt-8 text-center text-[11px] font-medium text-white/85">
-        Ajusta las esquinas y, si el papel está doblado, lleva los puntos de las guías sobre un renglón
+        Ajusta las esquinas; si el papel está curvado, arrastra los rombos de
+        los bordes o agrega líneas guía
       </p>
     </div>
   );

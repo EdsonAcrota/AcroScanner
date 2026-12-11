@@ -1,4 +1,4 @@
-import type { CurveGuides } from "./curve";
+import type { Curvature } from "./curve";
 import type { Quad } from "./geometry";
 
 export const FILTERS = [
@@ -58,6 +58,9 @@ export interface LoadedImage {
   confidence: number;
 }
 
+/** Giro de 90° a la izquierda (antihorario) o a la derecha (horario). */
+export type RotateDirection = "left" | "right";
+
 export interface WarpedImage {
   preview: Blob;
   width: number;
@@ -66,11 +69,12 @@ export interface WarpedImage {
 
 export type WorkerRequest =
   | { id: number; type: "load"; blob: Blob }
+  | { id: number; type: "rotate"; direction: RotateDirection }
   | {
       id: number;
       type: "warp";
       corners: Quad;
-      guides: CurveGuides | null;
+      curvature: Curvature | null;
     }
   | {
       id: number;
@@ -98,7 +102,8 @@ export type WorkerResponse =
 
 export type WorkerRequestInput =
   | { type: "load"; blob: Blob }
-  | { type: "warp"; corners: Quad; guides: CurveGuides | null }
+  | { type: "rotate"; direction: RotateDirection }
+  | { type: "warp"; corners: Quad; curvature: Curvature | null }
   | {
       type: "filterPreview";
       filter: FilterId;

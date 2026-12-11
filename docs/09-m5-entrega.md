@@ -6,7 +6,7 @@
 
 1. **APK release firmado** con todo el stack: captura, OpenCV.js, OCR, biblioteca y sincronización.
 2. **PWA de producción** (`dist/`) con service worker, precache y caché en runtime de OpenCV/OCR.
-3. Documentación completa: análisis, plan, entregas M0–M5 y manual del servidor de sync.
+3. Documentación completa: plan, entregas M0–M5 y manual del servidor de sync.
 
 ## Artefacto final
 

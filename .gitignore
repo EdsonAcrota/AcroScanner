@@ -29,7 +29,7 @@ desktop.ini
 *.log
 *.tmp
 
-# Análisis y artefactos pesados
+# Artefactos pesados (APK, toolchain)
 artifacts/
 tools/
 

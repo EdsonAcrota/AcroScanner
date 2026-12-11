@@ -4,6 +4,7 @@ import {
   CheckIcon,
   CloseIcon,
   LoaderIcon,
+  RotateIcon,
   SparklesIcon,
 } from "../../components/icons";
 import {
@@ -20,27 +21,24 @@ import { buildSearchablePdf } from "../ocr/searchable-pdf";
 import { saveScan } from "../library/library";
 import { useObjectUrl } from "../../lib/use-object-url";
 import {
-  defaultGuides,
-  guidesAreStraight,
+  addGuide,
+  defaultEdges,
+  isFlat,
+  MAX_GUIDES,
+  refitEdges,
   refitGuides,
-  type CurveGuides,
+  type CurveGuide,
+  type EdgeHandles,
 } from "../../vision/curve";
-import {
-  isConvex,
-  quadArea,
-  type Quad,
-} from "../../vision/geometry";
-import {
-  A4_300_DPI,
-  fitBlobToA4,
-  type A4Mode,
-} from "../../vision/paper";
+import { isConvex, quadArea, type Quad } from "../../vision/geometry";
+import { A4_300_DPI, fitBlobToA4, type A4Mode } from "../../vision/paper";
 import {
   DEFAULT_FILTER_PARAMS,
   type ColorMode,
   type FilterId,
   type FilterParams,
   type LoadedImage,
+  type RotateDirection,
   type WarpedImage,
 } from "../../vision/types";
 import { CaptureStep } from "./CaptureStep";
@@ -84,13 +82,15 @@ function fileBaseName(file: File | null): string {
 }
 
 export function ScannerScreen({ onExit }: ScannerScreenProps) {
-  const { load, warp, filterPreview, exportJpeg, reset } = useCvWorker();
+  const { load, rotate, warp, filterPreview, exportJpeg, reset } =
+    useCvWorker();
   const native = isNativeApp();
 
   const [step, setStep] = useState<Step>("capture");
   const [image, setImage] = useState<LoadedImage | null>(null);
   const [quad, setQuad] = useState<Quad | null>(null);
-  const [guides, setGuides] = useState<CurveGuides | null>(null);
+  const [edges, setEdges] = useState<EdgeHandles | null>(null);
+  const [guides, setGuides] = useState<CurveGuide[]>([]);
   const [showGrid, setShowGrid] = useState(true);
   const [warped, setWarped] = useState<WarpedImage | null>(null);
   const [filter, setFilter] = useState<FilterId>("docs");
@@ -127,7 +127,8 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         const loaded = await load(prepared);
         setImage(loaded);
         setQuad(loaded.corners);
-        setGuides(defaultGuides(loaded.corners));
+        setEdges(defaultEdges(loaded.corners));
+        setGuides([]);
         setShowGrid(true);
         setA4(false);
         setA4Mode("fit");
@@ -186,6 +187,30 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     }
   }, [openBlob]);
 
+  const handleRotate = useCallback(
+    async (direction: RotateDirection) => {
+      if (!image) return;
+      setBusy("Girando la imagen…");
+      setError(null);
+      try {
+        const rotated = await rotate(direction);
+        setImage(rotated);
+        setQuad(rotated.corners);
+        setEdges(defaultEdges(rotated.corners));
+        setGuides([]);
+        setWarped(null);
+        setFilteredPreview(null);
+      } catch (cause) {
+        setError(errorMessage(cause));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [image, rotate],
+  );
+
+  const flatPage = isFlat(quad, edges ? { edges, guides } : null);
+
   const handleWarp = useCallback(async () => {
     if (!quad || !cornersValid) return;
     setBusy("Corrigiendo la perspectiva…");
@@ -193,7 +218,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     try {
       const result = await warp(
         quad,
-        guides && !guidesAreStraight(guides) ? guides : null,
+        edges && !flatPage ? { edges, guides } : null,
       );
       setWarped(result);
       setFilteredPreview(null);
@@ -203,36 +228,50 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     } finally {
       setBusy(null);
     }
-  }, [quad, cornersValid, guides, warp]);
+  }, [quad, cornersValid, edges, guides, flatPage, warp]);
 
   const handleAdjust = useCallback(() => {
     if (!image) return;
     setQuad(image.corners);
-    setGuides(defaultGuides(image.corners));
+    setEdges(defaultEdges(image.corners));
+    setGuides([]);
     setStep("adjust");
   }, [image]);
 
   const handleQuadChange = useCallback(
     (next: Quad) => {
       if (quad) {
-        setGuides((current) => (current ? refitGuides(current, quad, next) : current));
+        setEdges((current) =>
+          current ? refitEdges(current, quad, next) : current,
+        );
+        setGuides((current) => refitGuides(current, quad, next));
       }
       setQuad(next);
     },
     [quad],
   );
 
-  const resetGuides = useCallback(() => {
-    if (quad) setGuides(defaultGuides(quad));
+  const edgesCurved =
+    quad && edges ? !isFlat(quad, { edges, guides: [] }) : false;
+
+  const straightenEdges = useCallback(() => {
+    if (quad) setEdges(defaultEdges(quad));
   }, [quad]);
 
-  const flatPage = guidesAreStraight(guides);
+  const handleAddGuide = useCallback(() => {
+    if (quad) setGuides((current) => addGuide(current, quad));
+  }, [quad]);
+
+  const removeGuide = useCallback((index: number) => {
+    setGuides((current) => current.filter((_, i) => i !== index));
+  }, []);
 
   const handleRestart = useCallback(() => {
     setStep("capture");
     setImage(null);
     setQuad(null);
-    setGuides(null);
+    setEdges(null);
+    setGuides([]);
     setShowGrid(true);
     setWarped(null);
     setFilteredPreview(null);
@@ -266,10 +305,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     setError(null);
     try {
       const image = await renderFinalImage();
-      const outcome = await saveJpeg(
-        image.blob,
-        `${baseName}-acroscanner.jpg`,
-      );
+      const outcome = await saveJpeg(image.blob, `${baseName}-acroscanner.jpg`);
       setToast(
         outcome === "downloaded"
           ? "JPG descargado"
@@ -337,8 +373,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
   }, [toast]);
 
   const stepIndex = STEPS.findIndex((item) => item.id === step);
-  const displayUrl =
-    step === "filter" ? (filteredUrl ?? warpedUrl) : null;
+  const displayUrl = step === "filter" ? (filteredUrl ?? warpedUrl) : null;
 
   return (
     <main className="mx-auto w-full max-w-5xl px-4 pb-16 pt-6 sm:px-8 sm:pt-8">
@@ -362,7 +397,10 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         </button>
       </div>
 
-      <ol className="mt-5 flex items-center gap-2" aria-label="Pasos del escaneo">
+      <ol
+        className="mt-5 flex items-center gap-2"
+        aria-label="Pasos del escaneo"
+      >
         {STEPS.map((item, index) => {
           const done = index < stepIndex;
           const active = index === stepIndex;
@@ -424,20 +462,52 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         />
       )}
 
-      {step === "adjust" && image && previewUrl && quad && guides && (
+      {step === "adjust" && image && previewUrl && quad && edges && (
         <section className="mt-6 grid gap-4 lg:grid-cols-[1.25fr_0.75fr]">
           <CornerEditor
             src={previewUrl}
             width={image.previewWidth}
             height={image.previewHeight}
             quad={quad}
+            edges={edges}
             guides={guides}
             showGrid={showGrid}
             onChange={handleQuadChange}
+            onEdges={setEdges}
             onGuides={setGuides}
           />
 
           <div className="flex flex-col rounded-3xl border border-line bg-white/75 p-4 sm:p-5">
+            <div className="mb-4 rounded-xl border border-line bg-paper/60 p-3">
+              <span className="text-xs font-semibold text-ink/70">
+                Orientación
+              </span>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
+                Si la foto quedó de lado o de cabeza, gírala antes de ajustar
+                las esquinas.
+              </p>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleRotate("left")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1.5 text-[11px] font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
+                >
+                  <RotateIcon className="h-3.5 w-3.5" />
+                  Girar a la izquierda
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void handleRotate("right")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1.5 text-[11px] font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
+                >
+                  <RotateIcon className="h-3.5 w-3.5 -scale-x-100" />
+                  Girar a la derecha
+                </button>
+              </div>
+            </div>
+
             <div>
               <h2 className="text-sm font-semibold">Cuatro esquinas</h2>
               <p className="mt-1 text-xs leading-relaxed text-ink/55">
@@ -465,26 +535,78 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
               <div className="mt-3 border-t border-line pt-3">
                 <span className="flex items-baseline justify-between gap-3">
                   <span className="text-xs font-semibold text-ink/70">
-                    Guías de curvatura
+                    Curvatura de los bordes
                   </span>
                   <span className="text-[11px] font-medium text-ink/45">
                     {flatPage ? "Hoja plana" : "Se aplanará"}
                   </span>
                 </span>
                 <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
-                  Dos líneas a 1/3 y 2/3 de la hoja, con tres puntos cada una.
-                  Si el papel está doblado, arrastra los puntos sobre un
-                  renglón de texto para aplanarlo.
+                  Cada lado del marco tiene un rombo en su centro. Si el borde
+                  del papel está curvado, arrástralo sobre el borde.
                 </p>
-                {!flatPage && (
+                {edgesCurved && (
                   <button
                     type="button"
-                    onClick={resetGuides}
+                    onClick={straightenEdges}
                     className="mt-2 rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
                   >
-                    Restablecer guías
+                    Enderezar bordes
                   </button>
                 )}
+              </div>
+
+              <div className="mt-3 border-t border-line pt-3">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="text-xs font-semibold text-ink/70">
+                    Líneas guía
+                  </span>
+                  <span className="text-[11px] font-medium text-ink/45">
+                    {guides.length === 0
+                      ? "Ninguna"
+                      : `${guides.length} de ${MAX_GUIDES}`}
+                  </span>
+                </span>
+                <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
+                  Opcional. Agrega las líneas que necesites y lleva sus tres
+                  puntos sobre un renglón de texto curvado.
+                </p>
+                {guides.length > 0 && (
+                  <ul className="mt-2 flex flex-wrap gap-1.5">
+                    {guides.map((_, index) => (
+                      <li key={index}>
+                        <button
+                          type="button"
+                          onClick={() => removeGuide(index)}
+                          aria-label={`Quitar línea guía ${index + 1}`}
+                          className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
+                        >
+                          Guía {index + 1}
+                          <CloseIcon className="h-3 w-3" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    disabled={guides.length >= MAX_GUIDES}
+                    onClick={handleAddGuide}
+                    className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal disabled:opacity-50"
+                  >
+                    + Agregar línea guía
+                  </button>
+                  {guides.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setGuides([])}
+                      className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
+                    >
+                      Quitar todas
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
 
