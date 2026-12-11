@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { averageColor } from "../../vision/enhance";
 import {
   ArrowLeftIcon,
   CheckIcon,
@@ -47,6 +48,15 @@ import { FilterStep } from "./FilterStep";
 import { useCvWorker } from "./useCvWorker";
 
 type Step = "capture" | "adjust" | "filter";
+
+/** Ajustes del acabado que se pueden deshacer. */
+interface FinishSettings {
+  filter: FilterId;
+  colorMode: ColorMode;
+  params: FilterParams;
+}
+
+const MAX_UNDO = 40;
 
 interface ScannerScreenProps {
   onExit: () => void;
@@ -98,6 +108,8 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
   const [params, setParams] = useState<FilterParams>(DEFAULT_FILTER_PARAMS);
   const [a4, setA4] = useState(false);
   const [a4Mode, setA4Mode] = useState<A4Mode>("fit");
+  const [history, setHistory] = useState<FinishSettings[]>([]);
+  const lastChangeKey = useRef<string | null>(null);
   const [filteredPreview, setFilteredPreview] = useState<Blob | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
@@ -230,13 +242,74 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     }
   }, [quad, cornersValid, edges, guides, flatPage, warp]);
 
+  /**
+   * Vuelve al paso de puntos conservando esquinas, bordes curvos y guías tal
+   * como estaban al pulsar «Enderezar», para retocarlos sin empezar de cero.
+   */
   const handleAdjust = useCallback(() => {
     if (!image) return;
-    setQuad(image.corners);
-    setEdges(defaultEdges(image.corners));
-    setGuides([]);
     setStep("adjust");
   }, [image]);
+
+  /**
+   * Cambia el acabado guardando el estado anterior para «Deshacer». Los
+   * movimientos seguidos de un mismo deslizador (`mergeKey`) cuentan como un
+   * solo paso.
+   */
+  const changeFinish = useCallback(
+    (next: Partial<FinishSettings>, mergeKey: string | null = null) => {
+      if (mergeKey === null || mergeKey !== lastChangeKey.current) {
+        setHistory((current) => [
+          ...current.slice(-(MAX_UNDO - 1)),
+          { filter, colorMode, params },
+        ]);
+      }
+      lastChangeKey.current = mergeKey;
+      if (next.filter !== undefined) setFilter(next.filter);
+      if (next.colorMode !== undefined) setColorMode(next.colorMode);
+      if (next.params !== undefined) setParams(next.params);
+    },
+    [filter, colorMode, params],
+  );
+
+  const handleUndo = useCallback(() => {
+    const previous = history[history.length - 1];
+    if (!previous) return;
+    setHistory(history.slice(0, -1));
+    lastChangeKey.current = null;
+    setFilter(previous.filter);
+    setColorMode(previous.colorMode);
+    setParams(previous.params);
+  }, [history]);
+
+  const handlePickColor = useCallback(
+    async (relativeX: number, relativeY: number) => {
+      if (!warped) return;
+      try {
+        const bitmap = await createImageBitmap(warped.preview);
+        const canvas = document.createElement("canvas");
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        const context = canvas.getContext("2d");
+        if (!context) throw new Error("No se pudo leer el color");
+        context.drawImage(bitmap, 0, 0);
+        bitmap.close();
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height);
+        const color = averageColor(
+          pixels.data,
+          canvas.width,
+          canvas.height,
+          relativeX * (canvas.width - 1),
+          relativeY * (canvas.height - 1),
+          Math.max(2, Math.round(canvas.width / 250)),
+        );
+        changeFinish({ params: { ...params, whiten: color } });
+      } catch (cause) {
+        setError(errorMessage(cause));
+      }
+    },
+    [warped, params, changeFinish],
+  );
 
   const handleQuadChange = useCallback(
     (next: Quad) => {
@@ -278,6 +351,8 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     setFilter("docs");
     setColorMode("color");
     setParams(DEFAULT_FILTER_PARAMS);
+    setHistory([]);
+    lastChangeKey.current = null;
     setA4(false);
     setA4Mode("fit");
     setError(null);
@@ -675,6 +750,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         <>
           <FilterStep
             previewUrl={displayUrl}
+            originalUrl={warpedUrl}
             width={warped.width}
             height={warped.height}
             filter={filter}
@@ -684,9 +760,14 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
             a4Mode={a4Mode}
             refreshing={refreshing}
             exporting={exporting}
-            onFilter={setFilter}
-            onColorMode={setColorMode}
-            onParams={setParams}
+            onFilter={(next) => changeFinish({ filter: next })}
+            onColorMode={(next) => changeFinish({ colorMode: next })}
+            onParams={(next, mergeKey) =>
+              changeFinish({ params: next }, mergeKey ?? null)
+            }
+            onPickColor={(x, y) => void handlePickColor(x, y)}
+            canUndo={history.length > 0}
+            onUndo={handleUndo}
             onA4={setA4}
             onA4Mode={setA4Mode}
             onSaveJpg={() => void handleSave()}
@@ -695,7 +776,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
             onRestart={handleRestart}
           />
           <OcrPanel
-            key={`${filter}-${colorMode}-${params.blackPoint}-${params.whitePoint}-${a4}-${a4Mode}`}
+            key={`${filter}-${colorMode}-${JSON.stringify(params)}-${a4}-${a4Mode}`}
             baseName={baseName}
             onToast={setToast}
             onSaveToLibrary={async (ocr) => {

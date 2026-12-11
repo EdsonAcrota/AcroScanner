@@ -127,7 +127,11 @@ export function useCvWorker(): CvWorkerApi {
 
   const load = useCallback(
     async (blob: Blob) => {
-      return toLoaded(await request<LoadedResponse>({ type: "load", blob }));
+      return toLoaded(await request<LoadedResponse>({
+          type: "load",
+          blob,
+          opencvUrl: `${import.meta.env.BASE_URL}vendor/opencv.js`,
+        }));
     },
     [request],
   );

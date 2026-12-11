@@ -33,14 +33,33 @@ export const COLOR_MODES = [
 
 export type ColorMode = (typeof COLOR_MODES)[number]["id"];
 
+/** Color RGB (0–255) elegido por la persona, por ejemplo el del papel. */
+export interface Rgb {
+  r: number;
+  g: number;
+  b: number;
+}
+
 export interface FilterParams {
   blackPoint: number;
   whitePoint: number;
+  /** Contraste extra, de −50 (más suave) a 100 (más fuerte). 0 = sin cambio. */
+  contrast: number;
+  /** Nitidez extra, de 0 a 100. 0 = sin cambio. */
+  sharpness: number;
+  /** Color que se lleva a blanco (fondo del papel). null = desactivado. */
+  whiten: Rgb | null;
+  /** Cuánto se parecen los colores que también pasan a blanco (5–120). */
+  whitenTolerance: number;
 }
 
 export const DEFAULT_FILTER_PARAMS: FilterParams = {
   blackPoint: 6,
   whitePoint: 248,
+  contrast: 0,
+  sharpness: 0,
+  whiten: null,
+  whitenTolerance: 40,
 };
 
 export const MAX_SOURCE_SIDE = 4096;
@@ -68,7 +87,7 @@ export interface WarpedImage {
 }
 
 export type WorkerRequest =
-  | { id: number; type: "load"; blob: Blob }
+  | { id: number; type: "load"; blob: Blob; opencvUrl: string }
   | { id: number; type: "rotate"; direction: RotateDirection }
   | {
       id: number;
@@ -101,7 +120,7 @@ export type WorkerResponse =
   | { id: number; ok: false; error: string };
 
 export type WorkerRequestInput =
-  | { type: "load"; blob: Blob }
+  | { type: "load"; blob: Blob; opencvUrl: string }
   | { type: "rotate"; direction: RotateDirection }
   | { type: "warp"; corners: Quad; curvature: Curvature | null }
   | {

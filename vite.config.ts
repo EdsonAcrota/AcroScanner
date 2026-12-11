@@ -26,7 +26,14 @@ function classicWorkerScript(): Plugin {
   };
 }
 
+/**
+ * Carpeta donde se publica la app. En local y en Android es la raíz ("/");
+ * para GitHub Pages el workflow usa BASE_PATH=/AcroScanner/.
+ */
+const base = process.env.BASE_PATH || "/";
+
 export default defineConfig({
+  base,
   plugins: [
     react(),
     tailwindcss(),
@@ -48,7 +55,8 @@ export default defineConfig({
         background_color: "#f3f5f0",
         display: "standalone",
         orientation: "portrait",
-        start_url: "/",
+        start_url: base,
+        scope: base,
         icons: [
           { src: "icons/icon-192.png", sizes: "192x192", type: "image/png" },
           { src: "icons/icon-512.png", sizes: "512x512", type: "image/png" },
@@ -63,7 +71,7 @@ export default defineConfig({
       workbox: {
         globPatterns: ["**/*.{js,css,html,svg,png,woff2,wasm}"],
         globIgnores: ["vendor/opencv.js", "ocr/**"],
-        navigateFallback: "/index.html",
+        navigateFallback: `${base}index.html`,
         maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
         runtimeCaching: [
           {

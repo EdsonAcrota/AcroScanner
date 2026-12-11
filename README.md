@@ -88,3 +88,21 @@ npm start --prefix server   # http://localhost:8787 (ver server/README.md)
 ```
 
 El script `scripts/build-apk.ps1` configura `JAVA_HOME` (JDK 21) y `ANDROID_HOME` (SDK en `tools/android-sdk`) antes de compilar. La firma release usa `android/keystore.properties` y `.secrets/acroscanner-release.jks`, ambos fuera de git.
+
+## Publicar en GitHub Pages
+
+El workflow `.github/workflows/pages.yml` compila la app y la publica en
+`https://edsonacrota.github.io/AcroScanner/` cada vez que cambia `main`.
+
+1. En GitHub: **Settings → Pages → Build and deployment → Source = "GitHub Actions"** (una sola vez).
+2. Unir el PR a `main` (o ejecutar el workflow a mano en la pestaña **Actions**).
+
+Para probar en local la versión de Pages:
+
+```powershell
+$env:BASE_PATH="/AcroScanner/"; npm run build; npx vite preview
+# abrir http://localhost:4173/AcroScanner/
+```
+
+OpenCV, el OCR y el worker usan rutas relativas a esa carpeta, así que la app
+funciona igual en la raíz (local/Android) que en `/AcroScanner/`.

@@ -1,11 +1,15 @@
+import { useState, type MouseEvent } from "react";
 import {
+  ArrowLeftIcon,
   CheckIcon,
   CropIcon,
   DownloadIcon,
   LoaderIcon,
   RotateIcon,
   ScanIcon,
+  SparklesIcon,
 } from "../../components/icons";
+import { rgbToHex } from "../../vision/enhance";
 import {
   COLOR_MODES,
   FILTERS,
@@ -17,6 +21,8 @@ import type { A4Mode } from "../../vision/paper";
 
 interface FilterStepProps {
   previewUrl: string | null;
+  /** Imagen enderezada sin filtro, para comparar. */
+  originalUrl: string | null;
   width: number;
   height: number;
   filter: FilterId;
@@ -28,7 +34,11 @@ interface FilterStepProps {
   exporting: "jpg" | "pdf" | null;
   onFilter: (filter: FilterId) => void;
   onColorMode: (mode: ColorMode) => void;
-  onParams: (params: FilterParams) => void;
+  /** `mergeKey` agrupa los movimientos de un mismo deslizador en un solo paso de deshacer. */
+  onParams: (params: FilterParams, mergeKey?: string) => void;
+  onPickColor: (relativeX: number, relativeY: number) => void;
+  canUndo: boolean;
+  onUndo: () => void;
   onA4: (value: boolean) => void;
   onA4Mode: (mode: A4Mode) => void;
   onSaveJpg: () => void;
@@ -43,6 +53,7 @@ interface RangeFieldProps {
   value: number;
   min: number;
   max: number;
+  disabled?: boolean;
   onChange: (value: number) => void;
 }
 
@@ -52,6 +63,7 @@ function RangeField({
   value,
   min,
   max,
+  disabled,
   onChange,
 }: RangeFieldProps) {
   return (
@@ -67,6 +79,8 @@ function RangeField({
         min={min}
         max={max}
         value={value}
+        disabled={disabled}
+        aria-label={label}
         onChange={(event) => onChange(Number(event.target.value))}
         className="mt-2 w-full accent-teal"
       />
@@ -76,6 +90,7 @@ function RangeField({
 
 export function FilterStep({
   previewUrl,
+  originalUrl,
   width,
   height,
   filter,
@@ -88,6 +103,9 @@ export function FilterStep({
   onFilter,
   onColorMode,
   onParams,
+  onPickColor,
+  canUndo,
+  onUndo,
   onA4,
   onA4Mode,
   onSaveJpg,
@@ -96,17 +114,39 @@ export function FilterStep({
   onRestart,
 }: FilterStepProps) {
   const saving = exporting !== null;
+  const [picking, setPicking] = useState(false);
+  const [comparing, setComparing] = useState(false);
+  const shownUrl = comparing && originalUrl ? originalUrl : previewUrl;
+  const enhanced =
+    params.contrast !== 0 || params.sharpness !== 0 || params.whiten !== null;
+
+  const handleImageClick = (event: MouseEvent<HTMLImageElement>) => {
+    if (!picking) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - rect.left) / rect.width;
+    const y = (event.clientY - rect.top) / rect.height;
+    setPicking(false);
+    onPickColor(Math.min(Math.max(x, 0), 1), Math.min(Math.max(y, 0), 1));
+  };
 
   return (
     <section className="mt-6 grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
       <div className="relative flex min-h-64 items-center justify-center overflow-hidden rounded-3xl border border-line bg-ink/90 p-3 sm:p-4">
-        {previewUrl ? (
+        {shownUrl ? (
           <img
-            src={previewUrl}
-            alt="Documento con la perspectiva corregida y el filtro aplicado"
+            src={shownUrl}
+            alt={
+              comparing
+                ? "Documento enderezado sin mejoras"
+                : "Documento con la perspectiva corregida y el filtro aplicado"
+            }
             width={width}
             height={height}
-            className="max-h-[62vh] w-auto max-w-full rounded-lg object-contain shadow-2xl"
+            onClick={handleImageClick}
+            data-testid="finish-preview"
+            className={`max-h-[62vh] w-auto max-w-full rounded-lg object-contain shadow-2xl ${
+              picking ? "cursor-crosshair ring-4 ring-amber-300" : ""
+            }`}
           />
         ) : (
           <LoaderIcon className="h-8 w-8 animate-spin text-white/70" />
@@ -116,7 +156,20 @@ export function FilterStep({
           {a4 ? "2480 × 3508 px · A4" : `${width} × ${height} px`}
         </span>
 
-        {refreshing && previewUrl && (
+        {picking && (
+          <span className="absolute inset-x-3 bottom-3 rounded-xl bg-amber-300 px-3 py-2 text-center text-xs font-semibold text-ink shadow-lg">
+            Toca el color que quieres volver blanco (por ejemplo, el fondo del
+            papel)
+          </span>
+        )}
+
+        {comparing && (
+          <span className="absolute right-3 top-3 rounded-full bg-amber-300 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-widest text-ink">
+            Original
+          </span>
+        )}
+
+        {refreshing && previewUrl && !comparing && (
           <span className="absolute right-3 top-3 inline-flex items-center gap-1.5 rounded-full bg-ink/70 px-2.5 py-1 text-[10px] font-semibold text-white/80 backdrop-blur">
             <LoaderIcon className="h-3 w-3 animate-spin" />
             Aplicando
@@ -245,6 +298,154 @@ export function FilterStep({
           )}
         </div>
 
+        <div className="mt-4 rounded-xl border border-line bg-paper/50 px-3.5 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-widest text-ink/50">
+              <SparklesIcon className="h-3.5 w-3.5" />
+              Mejorar imagen
+            </span>
+            <div className="flex gap-1.5">
+              <button
+                type="button"
+                disabled={saving || !canUndo}
+                onClick={onUndo}
+                className="inline-flex items-center gap-1 rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-40"
+              >
+                <ArrowLeftIcon className="h-3 w-3" />
+                Deshacer
+              </button>
+              <button
+                type="button"
+                disabled={saving || !originalUrl}
+                onPointerDown={() => setComparing(true)}
+                onPointerUp={() => setComparing(false)}
+                onPointerLeave={() => setComparing(false)}
+                onKeyDown={(event) => {
+                  if (event.key === " " || event.key === "Enter")
+                    setComparing(true);
+                }}
+                onKeyUp={() => setComparing(false)}
+                title="Mantén pulsado para ver la foto sin mejoras"
+                className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-40"
+              >
+                Ver original
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 space-y-4">
+            <RangeField
+              label="Contraste"
+              hint={
+                params.contrast > 0
+                  ? `+${params.contrast}`
+                  : String(params.contrast)
+              }
+              value={params.contrast}
+              min={-50}
+              max={100}
+              disabled={saving}
+              onChange={(contrast) =>
+                onParams({ ...params, contrast }, "contrast")
+              }
+            />
+            <RangeField
+              label="Nitidez"
+              hint={String(params.sharpness)}
+              value={params.sharpness}
+              min={0}
+              max={100}
+              disabled={saving}
+              onChange={(sharpness) =>
+                onParams({ ...params, sharpness }, "sharpness")
+              }
+            />
+
+            <div className="border-t border-line pt-3">
+              <span className="text-xs font-semibold uppercase tracking-widest text-ink/50">
+                Color a blanco
+              </span>
+              <p className="mt-0.5 text-[11px] leading-relaxed text-ink/45">
+                Toca un color de la imagen, por ejemplo el fondo del papel, y se
+                volverá blanco. Las letras negras se mantienen.
+              </p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => setPicking((current) => !current)}
+                  aria-pressed={picking}
+                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition disabled:opacity-60 ${
+                    picking
+                      ? "bg-amber-300 text-ink"
+                      : "border border-line bg-white text-ink/70 hover:border-teal/40 hover:text-teal"
+                  }`}
+                >
+                  {picking ? "Cancelar" : "Elegir color"}
+                </button>
+                {params.whiten && (
+                  <>
+                    <span
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-medium text-ink/60"
+                      data-testid="whiten-swatch"
+                    >
+                      <span
+                        className="h-4 w-4 rounded border border-line"
+                        style={{ backgroundColor: rgbToHex(params.whiten) }}
+                      />
+                      {rgbToHex(params.whiten)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => onParams({ ...params, whiten: null })}
+                      className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
+                    >
+                      Quitar
+                    </button>
+                  </>
+                )}
+              </div>
+              {params.whiten && (
+                <div className="mt-3">
+                  <RangeField
+                    label="Alcance"
+                    hint={String(params.whitenTolerance)}
+                    value={params.whitenTolerance}
+                    min={5}
+                    max={120}
+                    disabled={saving}
+                    onChange={(whitenTolerance) =>
+                      onParams(
+                        { ...params, whitenTolerance },
+                        "whitenTolerance",
+                      )
+                    }
+                  />
+                </div>
+              )}
+            </div>
+
+            {enhanced && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  onParams({
+                    ...params,
+                    contrast: 0,
+                    sharpness: 0,
+                    whiten: null,
+                  })
+                }
+                className="w-full rounded-lg border border-line bg-white px-3 py-1.5 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
+              >
+                Quitar todas las mejoras
+              </button>
+            )}
+          </div>
+        </div>
+
         <details className="mt-4 rounded-xl border border-line bg-paper/50 px-3.5 py-3">
           <summary className="cursor-pointer text-xs font-semibold uppercase tracking-widest text-ink/50">
             Ajustes finos
@@ -256,7 +457,9 @@ export function FilterStep({
               value={params.blackPoint}
               min={0}
               max={80}
-              onChange={(blackPoint) => onParams({ ...params, blackPoint })}
+              onChange={(blackPoint) =>
+                onParams({ ...params, blackPoint }, "blackPoint")
+              }
             />
             <RangeField
               label="Luces"
@@ -264,7 +467,9 @@ export function FilterStep({
               value={params.whitePoint}
               min={180}
               max={255}
-              onChange={(whitePoint) => onParams({ ...params, whitePoint })}
+              onChange={(whitePoint) =>
+                onParams({ ...params, whitePoint }, "whitePoint")
+              }
             />
           </div>
         </details>
@@ -310,7 +515,7 @@ export function FilterStep({
               className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-line bg-white px-3 py-2.5 text-xs font-semibold text-ink/70 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
             >
               <CropIcon className="h-4 w-4" />
-              Esquinas
+              Volver a ajustar puntos
             </button>
             <button
               type="button"

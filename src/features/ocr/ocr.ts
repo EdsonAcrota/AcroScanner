@@ -24,9 +24,9 @@ function getWorker(): Promise<Worker> {
     workerPromise = import("tesseract.js")
       .then(({ createWorker }) =>
         createWorker("spa+eng", 1, {
-          workerPath: "/ocr/worker.min.js",
-          corePath: "/ocr/core",
-          langPath: "/ocr/lang",
+          workerPath: `${import.meta.env.BASE_URL}ocr/worker.min.js`,
+          corePath: `${import.meta.env.BASE_URL}ocr/core`,
+          langPath: `${import.meta.env.BASE_URL}ocr/lang`,
           logger: (message) => {
             if (progressListener && typeof message.progress === "number") {
               progressListener(message.progress, String(message.status ?? ""));
