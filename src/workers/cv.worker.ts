@@ -44,41 +44,6 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-function levels(cv: CV, src: any, blackPoint: number, whitePoint: number): any {
-  const black = clamp(Math.round(blackPoint), 0, 120);
-  const white = clamp(Math.round(whitePoint), Math.max(black + 20, 140), 255);
-  const range = Math.max(1, white - black);
-
-  const lut = new cv.Mat(1, 256, cv.CV_8UC1);
-  for (let i = 0; i < 256; i += 1) {
-    lut.data[i] = clamp(Math.round(((i - black) * 255) / range), 0, 255);
-  }
-
-  const dst = new cv.Mat();
-  cv.LUT(src, lut, dst);
-  lut.delete();
-  return dst;
-}
-
-/** Divide la imagen por una versión muy difuminada para igualar la iluminación. */
-function flattenBackground(cv: CV, src: any, strength: number): any {
-  const background = new cv.Mat();
-  const sigma = Math.max(src.cols, src.rows) / 35;
-  cv.GaussianBlur(
-    src,
-    background,
-    new cv.Size(0, 0),
-    sigma,
-    sigma,
-    cv.BORDER_REPLICATE,
-  );
-
-  const dst = new cv.Mat();
-  cv.divide(src, background, dst, strength);
-  background.delete();
-  return dst;
-}
-
 function sharpen(cv: CV, src: any, amount: number): any {
   const blurred = new cv.Mat();
   cv.GaussianBlur(src, blurred, new cv.Size(0, 0), 1.2);
@@ -396,34 +361,6 @@ function applyFilter(
     cv.cvtColor(work, gray, cv.COLOR_RGB2GRAY);
     work.delete();
     work = gray;
-  }
-
-  if (filter === "photo") {
-    const adjusted = levels(cv, work, params.blackPoint, params.whitePoint);
-    work.delete();
-    work = adjusted;
-  } else if (filter === "docs" || filter === "strong") {
-    const strong = filter === "strong";
-    const flattened = flattenBackground(cv, work, strong ? 244 : 232);
-    work.delete();
-    work = flattened;
-
-    // CLAHE sobre un papel casi uniforme amplifica el ruido del JPEG y deja
-    // manchas grises; para documentos basta con igualar la luz y recortar el
-    // fondo, que es lo que hace `flattenBackground`.
-
-    if (strong) {
-      const detailed = sharpen(cv, work, 0.35);
-      work.delete();
-      work = detailed;
-    }
-
-    // `flattenBackground` normaliza el papel alrededor de 232 (244 en el modo
-    // fuerte); con un punto blanco más bajo el fondo queda blanco de verdad y
-    // desaparecen los halos que dejaba la división alrededor del texto.
-    const contrasted = levels(cv, work, strong ? 8 : 3, strong ? 233 : 226);
-    work.delete();
-    work = contrasted;
   }
 
   if (params.contrast) {

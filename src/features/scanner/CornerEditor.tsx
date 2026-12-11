@@ -25,6 +25,8 @@ interface CornerEditorProps {
   guides: CurveGuide[];
   verticalGuides: CurveGuide[];
   showGrid: boolean;
+  /** Zoom del lienzo: los puntos se dibujan más chicos para verse igual. */
+  zoom?: number;
   onChange: (quad: Quad) => void;
   onEdges: (edges: EdgeHandles) => void;
   onGuides: (guides: CurveGuide[]) => void;
@@ -100,6 +102,7 @@ export function CornerEditor({
   guides,
   verticalGuides,
   showGrid,
+  zoom = 1,
   onChange,
   onEdges,
   onGuides,
@@ -108,7 +111,10 @@ export function CornerEditor({
   const svgRef = useRef<SVGSVGElement>(null);
   const draggingRef = useRef<Dragging | null>(null);
 
-  const unit = Math.max(10, Math.min(width, height) * 0.024);
+  // Con zoom los puntos conservan su tamaño en pantalla: así se pueden ubicar
+  // con más precisión.
+  const unit =
+    Math.max(10, Math.min(width, height) * 0.024) / Math.max(1, zoom);
   const stroke = Math.max(3, unit * 0.16);
   const margin = Math.round(Math.max(width, height) * EDITOR_MARGIN);
   // Hasta dónde llega un punto: casi todo el margen, sin que su círculo se
@@ -232,123 +238,79 @@ export function CornerEditor({
   };
 
   return (
-    <div className="self-start">
-      <div
-        data-editor-area=""
-        className="relative mx-auto w-full overflow-hidden rounded-2xl bg-ink/85 [background-image:radial-gradient(rgba(255,255,255,0.09)_1px,transparent_1px)] [background-size:14px_14px]"
+    <div
+      data-editor-area=""
+      className="relative h-full w-full rounded-lg bg-white/[0.025] ring-1 ring-white/[0.06]"
+    >
+      <img
+        src={src}
+        alt="Vista previa del documento capturado"
+        width={width}
+        height={height}
+        draggable={false}
+        className="absolute select-none shadow-[0_0_0_1px_rgba(255,255,255,0.2),0_24px_60px_-20px_rgba(0,0,0,0.8)]"
         style={{
-          aspectRatio: `${areaWidth} / ${areaHeight}`,
-          // Toda el área (foto + margen) cabe en la pantalla sin desplazarse.
-          maxWidth: `calc((100dvh - 7rem) * ${areaWidth / areaHeight})`,
+          left: `${(margin / areaWidth) * 100}%`,
+          top: `${(margin / areaHeight) * 100}%`,
+          width: `${(width / areaWidth) * 100}%`,
+          height: `${(height / areaHeight) * 100}%`,
         }}
+      />
+      <svg
+        ref={svgRef}
+        viewBox={`${-margin} ${-margin} ${areaWidth} ${areaHeight}`}
+        preserveAspectRatio="none"
+        className="absolute inset-0 h-full w-full touch-none"
+        onPointerMove={handleMove}
+        onPointerUp={stopDragging}
+        onPointerCancel={stopDragging}
       >
-        <img
-          src={src}
-          alt="Vista previa del documento capturado"
-          width={width}
-          height={height}
-          draggable={false}
-          className="absolute select-none shadow-[0_0_0_1px_rgba(255,255,255,0.25)]"
-          style={{
-            left: `${(margin / areaWidth) * 100}%`,
-            top: `${(margin / areaHeight) * 100}%`,
-            width: `${(width / areaWidth) * 100}%`,
-            height: `${(height / areaHeight) * 100}%`,
-          }}
+        {showGrid && (
+          <g
+            pointerEvents="none"
+            stroke="rgba(255, 255, 255, 0.42)"
+            strokeWidth={stroke * 0.45}
+            strokeDasharray={`${unit * 0.9} ${unit * 0.7}`}
+          >
+            <line x1={width / 3} y1={0} x2={width / 3} y2={height} />
+            <line
+              x1={(width * 2) / 3}
+              y1={0}
+              x2={(width * 2) / 3}
+              y2={height}
+            />
+            <line x1={0} y1={height / 3} x2={width} y2={height / 3} />
+            <line
+              x1={0}
+              y1={(height * 2) / 3}
+              x2={width}
+              y2={(height * 2) / 3}
+            />
+          </g>
+        )}
+
+        <path
+          data-frame=""
+          d={framePath(quad, edges)}
+          fill="rgba(45, 212, 191, 0.18)"
+          stroke="#fbbf24"
+          strokeWidth={stroke}
+          strokeLinejoin="round"
         />
-        <svg
-          ref={svgRef}
-          viewBox={`${-margin} ${-margin} ${areaWidth} ${areaHeight}`}
-          preserveAspectRatio="none"
-          className="absolute inset-0 h-full w-full touch-none"
-          onPointerMove={handleMove}
-          onPointerUp={stopDragging}
-          onPointerCancel={stopDragging}
-        >
-          {showGrid && (
-            <g
-              pointerEvents="none"
-              stroke="rgba(255, 255, 255, 0.42)"
-              strokeWidth={stroke * 0.45}
-              strokeDasharray={`${unit * 0.9} ${unit * 0.7}`}
-            >
-              <line x1={width / 3} y1={0} x2={width / 3} y2={height} />
-              <line
-                x1={(width * 2) / 3}
-                y1={0}
-                x2={(width * 2) / 3}
-                y2={height}
-              />
-              <line x1={0} y1={height / 3} x2={width} y2={height / 3} />
-              <line
-                x1={0}
-                y1={(height * 2) / 3}
-                x2={width}
-                y2={(height * 2) / 3}
-              />
-            </g>
-          )}
 
-          <path
-            data-frame=""
-            d={framePath(quad, edges)}
-            fill="rgba(45, 212, 191, 0.18)"
-            stroke="#fbbf24"
-            strokeWidth={stroke}
-            strokeLinejoin="round"
-          />
-
-          {EDGE_KEYS.map((key) => {
-            const point = edges[key];
-            const size = unit * 1.3;
-            return (
-              <g key={`edge-${key}`}>
-                <rect
-                  x={point.x - size / 2}
-                  y={point.y - size / 2}
-                  width={size}
-                  height={size}
-                  rx={size * 0.2}
-                  transform={`rotate(45 ${point.x} ${point.y})`}
-                  fill="#ecfeff"
-                  stroke="#0f766e"
-                  strokeWidth={stroke}
-                  className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
-                />
-                <circle
-                  cx={point.x}
-                  cy={point.y}
-                  r={unit * 1.9}
-                  fill="transparent"
-                  role="slider"
-                  aria-label={`Curvatura del borde ${EDGE_NAMES[key]}`}
-                  aria-valuemin={-margin}
-                  aria-valuemax={Math.round(
-                    (key === "left" || key === "right" ? width : height) +
-                      margin,
-                  )}
-                  aria-valuenow={Math.round(
-                    key === "left" || key === "right" ? point.x : point.y,
-                  )}
-                  aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
-                  tabIndex={0}
-                  className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
-                  onPointerDown={(event) =>
-                    startDragging(event, { kind: "edge", key })
-                  }
-                  onKeyDown={(event) => handleEdgeKey(key, event)}
-                />
-              </g>
-            );
-          })}
-
-          {quad.map((point, index) => (
-            <g key={index}>
-              <circle
-                cx={point.x}
-                cy={point.y}
-                r={unit}
-                fill="#ffffff"
+        {EDGE_KEYS.map((key) => {
+          const point = edges[key];
+          const size = unit * 1.3;
+          return (
+            <g key={`edge-${key}`}>
+              <rect
+                x={point.x - size / 2}
+                y={point.y - size / 2}
+                width={size}
+                height={size}
+                rx={size * 0.2}
+                transform={`rotate(45 ${point.x} ${point.y})`}
+                fill="#ecfeff"
                 stroke="#0f766e"
                 strokeWidth={stroke}
                 className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
@@ -356,118 +318,148 @@ export function CornerEditor({
               <circle
                 cx={point.x}
                 cy={point.y}
-                r={unit * 0.32}
-                fill="#0f766e"
-                className="pointer-events-none"
-              />
-              <circle
-                cx={point.x}
-                cy={point.y}
-                r={unit * 2.2}
+                r={unit * 1.9}
                 fill="transparent"
                 role="slider"
-                aria-label={CORNER_LABELS[index]}
+                aria-label={`Curvatura del borde ${EDGE_NAMES[key]}`}
                 aria-valuemin={-margin}
-                aria-valuemax={Math.round(Math.max(width, height) + margin)}
-                aria-valuenow={Math.round(point.x + point.y)}
+                aria-valuemax={Math.round(
+                  (key === "left" || key === "right" ? width : height) + margin,
+                )}
+                aria-valuenow={Math.round(
+                  key === "left" || key === "right" ? point.x : point.y,
+                )}
                 aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
                 tabIndex={0}
                 className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
                 onPointerDown={(event) =>
-                  startDragging(event, { kind: "corner", index })
+                  startDragging(event, { kind: "edge", key })
                 }
-                onKeyDown={(event) => handleKey(index, event)}
+                onKeyDown={(event) => handleEdgeKey(key, event)}
               />
             </g>
-          ))}
+          );
+        })}
 
-          {/* Las líneas guía van al final: quedan por encima del marco y de sus
+        {quad.map((point, index) => (
+          <g key={index}>
+            <circle
+              cx={point.x}
+              cy={point.y}
+              r={unit}
+              fill="#ffffff"
+              stroke="#0f766e"
+              strokeWidth={stroke}
+              className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
+            />
+            <circle
+              cx={point.x}
+              cy={point.y}
+              r={unit * 0.32}
+              fill="#0f766e"
+              className="pointer-events-none"
+            />
+            <circle
+              cx={point.x}
+              cy={point.y}
+              r={unit * 2.2}
+              fill="transparent"
+              role="slider"
+              aria-label={CORNER_LABELS[index]}
+              aria-valuemin={-margin}
+              aria-valuemax={Math.round(Math.max(width, height) + margin)}
+              aria-valuenow={Math.round(point.x + point.y)}
+              aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
+              tabIndex={0}
+              className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
+              onPointerDown={(event) =>
+                startDragging(event, { kind: "corner", index })
+              }
+              onKeyDown={(event) => handleKey(index, event)}
+            />
+          </g>
+        ))}
+
+        {/* Las líneas guía van al final: quedan por encima del marco y de sus
             puntos, así sus tres puntos siempre se pueden agarrar. */}
-          {(["vertical", "horizontal"] as GuideDirection[]).map((direction) => {
-            const lines = guidesOf(direction);
-            const style = GUIDE_STYLE[direction];
-            const lineAttribute =
-              direction === "horizontal" ? "data-guide" : "data-vguide";
-            return (
-              <g
-                key={direction}
-                data-guides={direction === "horizontal" ? "" : undefined}
-                data-vguides={direction === "vertical" ? "" : undefined}
-              >
-                {lines.map((line, lineIndex) => {
-                  const control = guideControl(line);
-                  return (
-                    <path
-                      key={`${direction}-${lineIndex}`}
-                      {...{ [lineAttribute]: lineIndex + 1 }}
-                      pointerEvents="none"
-                      d={`M ${line.left.x} ${line.left.y} Q ${control.x} ${control.y} ${line.right.x} ${line.right.y}`}
-                      fill="none"
-                      stroke={style.line}
-                      strokeWidth={stroke * 0.7}
-                      strokeDasharray={`${unit} ${unit * 0.7}`}
-                      strokeLinecap="round"
-                    />
-                  );
-                })}
+        {(["vertical", "horizontal"] as GuideDirection[]).map((direction) => {
+          const lines = guidesOf(direction);
+          const style = GUIDE_STYLE[direction];
+          const lineAttribute =
+            direction === "horizontal" ? "data-guide" : "data-vguide";
+          return (
+            <g
+              key={direction}
+              data-guides={direction === "horizontal" ? "" : undefined}
+              data-vguides={direction === "vertical" ? "" : undefined}
+            >
+              {lines.map((line, lineIndex) => {
+                const control = guideControl(line);
+                return (
+                  <path
+                    key={`${direction}-${lineIndex}`}
+                    {...{ [lineAttribute]: lineIndex + 1 }}
+                    pointerEvents="none"
+                    d={`M ${line.left.x} ${line.left.y} Q ${control.x} ${control.y} ${line.right.x} ${line.right.y}`}
+                    fill="none"
+                    stroke={style.line}
+                    strokeWidth={stroke * 0.7}
+                    strokeDasharray={`${unit} ${unit * 0.7}`}
+                    strokeLinecap="round"
+                  />
+                );
+              })}
 
-                {lines.map((line, lineIndex) =>
-                  GUIDE_POINT_KEYS.map((key) => {
-                    const point = line[key];
-                    const handle: GuideHandle = {
-                      direction,
-                      line: lineIndex,
-                      key,
-                    };
-                    const horizontal = direction === "horizontal";
-                    return (
-                      <g key={`${direction}-${lineIndex}-${key}`}>
-                        <circle
-                          cx={point.x}
-                          cy={point.y}
-                          r={unit * 0.8}
-                          fill={style.fill}
-                          stroke={style.stroke}
-                          strokeWidth={stroke}
-                          className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
-                        />
-                        <circle
-                          cx={point.x}
-                          cy={point.y}
-                          r={unit * 1.9}
-                          fill="transparent"
-                          role="slider"
-                          aria-label={`${style.label} ${lineIndex + 1}, ${GUIDE_POINT_NAMES[direction][key]}`}
-                          aria-valuemin={-margin}
-                          aria-valuemax={Math.round(
-                            (horizontal ? height : width) + margin,
-                          )}
-                          aria-valuenow={Math.round(
-                            horizontal ? point.y : point.x,
-                          )}
-                          aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
-                          tabIndex={0}
-                          className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
-                          onPointerDown={(event) =>
-                            startDragging(event, { kind: "guide", handle })
-                          }
-                          onKeyDown={(event) => handleGuideKey(handle, event)}
-                        />
-                      </g>
-                    );
-                  }),
-                )}
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-      <p className="mt-2 px-3 text-center text-[11px] font-medium text-ink/55">
-        Ajusta las esquinas; si el papel está curvado, arrastra los rombos de
-        los bordes o agrega líneas guía: cada una quedará recta en el resultado,
-        horizontal o vertical. Puedes llevar un punto al borde oscuro si la
-        esquina queda fuera de la foto.
-      </p>
+              {lines.map((line, lineIndex) =>
+                GUIDE_POINT_KEYS.map((key) => {
+                  const point = line[key];
+                  const handle: GuideHandle = {
+                    direction,
+                    line: lineIndex,
+                    key,
+                  };
+                  const horizontal = direction === "horizontal";
+                  return (
+                    <g key={`${direction}-${lineIndex}-${key}`}>
+                      <circle
+                        cx={point.x}
+                        cy={point.y}
+                        r={unit * 0.8}
+                        fill={style.fill}
+                        stroke={style.stroke}
+                        strokeWidth={stroke}
+                        className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
+                      />
+                      <circle
+                        cx={point.x}
+                        cy={point.y}
+                        r={unit * 1.9}
+                        fill="transparent"
+                        role="slider"
+                        aria-label={`${style.label} ${lineIndex + 1}, ${GUIDE_POINT_NAMES[direction][key]}`}
+                        aria-valuemin={-margin}
+                        aria-valuemax={Math.round(
+                          (horizontal ? height : width) + margin,
+                        )}
+                        aria-valuenow={Math.round(
+                          horizontal ? point.y : point.x,
+                        )}
+                        aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
+                        tabIndex={0}
+                        className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
+                        onPointerDown={(event) =>
+                          startDragging(event, { kind: "guide", handle })
+                        }
+                        onKeyDown={(event) => handleGuideKey(handle, event)}
+                      />
+                    </g>
+                  );
+                }),
+              )}
+            </g>
+          );
+        })}
+      </svg>
     </div>
   );
 }

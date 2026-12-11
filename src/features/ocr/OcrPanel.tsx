@@ -146,29 +146,26 @@ export function OcrPanel({
   const percent = progress ? Math.round(progress.value * 100) : null;
 
   return (
-    <section className="mt-4 rounded-3xl border border-line bg-white/75 p-4 sm:p-5">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-sm font-semibold">Texto y PDF</h2>
-          <p className="mt-0.5 text-xs text-ink/50">
-            Reconoce el texto y genera un PDF buscable o un TXT. El OCR corre en
-            tu dispositivo.
-          </p>
-        </div>
+    <div data-testid="ocr-panel">
+      <div className="flex items-start justify-between gap-3">
+        <p className="text-[11.5px] leading-relaxed text-ink/50">
+          Reconoce el texto y genera un PDF buscable o un TXT. El OCR corre en
+          tu dispositivo.
+        </p>
         {ocr && (
-          <span className="inline-flex items-center gap-1 rounded-full bg-mint/70 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-widest text-teal">
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-mint/70 px-2 py-0.5 text-[10.5px] font-semibold text-teal">
             <CheckIcon className="h-3 w-3" />
-            {Math.round(ocr.confidence)}% confianza
+            {Math.round(ocr.confidence)}%
           </span>
         )}
       </div>
 
-      <div className="mt-4 grid gap-2 sm:grid-cols-2">
+      <div className="mt-3 grid gap-2">
         <button
           type="button"
           disabled={busy}
           onClick={() => void runJob("pdf")}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-teal px-4 py-3 text-sm font-semibold text-white shadow-[0_18px_35px_-24px_rgba(15,118,110,1)] transition hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex items-center justify-center gap-2 rounded-xl border border-teal/30 bg-teal/[0.07] px-4 py-2.5 text-[13px] font-semibold text-teal transition hover:bg-teal/[0.12] disabled:cursor-not-allowed disabled:opacity-60"
         >
           {job === "pdf" ? (
             <LoaderIcon className="h-4 w-4 animate-spin" />
@@ -181,7 +178,7 @@ export function OcrPanel({
           type="button"
           disabled={busy}
           onClick={() => void runJob("txt")}
-          className="inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-white px-4 py-3 text-sm font-semibold text-ink/70 transition hover:border-teal/40 hover:text-teal disabled:cursor-not-allowed disabled:opacity-60"
+          className="inline-flex items-center justify-center gap-2 rounded-xl border border-line bg-white px-4 py-2.5 text-[13px] font-semibold text-ink/70 transition hover:border-teal/40 hover:text-teal disabled:cursor-not-allowed disabled:opacity-60"
         >
           {job === "txt" ? (
             <LoaderIcon className="h-4 w-4 animate-spin" />
@@ -273,6 +270,6 @@ export function OcrPanel({
           )}
         </div>
       )}
-    </section>
+    </div>
   );
 }

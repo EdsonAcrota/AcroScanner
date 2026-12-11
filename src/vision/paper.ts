@@ -7,8 +7,14 @@ export const A4_MM = { width: 210, height: 297 } as const;
 const MM_PER_INCH = 25.4;
 const POINTS_PER_INCH = 72;
 
-/** `fit`: toda la imagen con fondo blanco. `crop`: llena el área y recorta. */
-export type A4Mode = "fit" | "crop";
+/**
+ * `fit`: toda la imagen con fondo blanco. `crop`: llena el área y recorta.
+ * `stretch`: estira la imagen hasta cubrir el área útil en ancho y alto, sin
+ * recortar nada (puede deformarse un poco).
+ */
+export type A4Mode = "fit" | "crop" | "stretch";
+
+export const A4_MODES: readonly A4Mode[] = ["fit", "crop", "stretch"];
 /** `auto` elige vertical u horizontal según la forma de la hoja enderezada. */
 export type A4Orientation = "auto" | "portrait" | "landscape";
 export type A4Dpi = 150 | 200 | 300;
@@ -107,8 +113,9 @@ export function resolveOrientation(
 
 /**
  * Calcula la hoja A4, el área útil dentro de los márgenes y la posición de la
- * imagen enderezada. La imagen nunca se estira: en `fit` cabe entera y el resto
- * queda blanco; en `crop` llena el área y lo que sobra se recorta.
+ * imagen enderezada. En `fit` cabe entera sin deformarse y el resto queda
+ * blanco; en `crop` llena el área sin deformarse y lo que sobra se recorta; en
+ * `stretch` ocupa exactamente el área útil, estirándose si hace falta.
  */
 export function computeA4Layout(
   sourceWidth: number,
@@ -144,12 +151,15 @@ export function computeA4Layout(
     height: pagePx.height - top - bottom,
   };
 
-  const placed = (settings.mode === "crop" ? coverInside : fitInside)(
-    sourceWidth,
-    sourceHeight,
-    area.width,
-    area.height,
-  );
+  const placed =
+    settings.mode === "stretch"
+      ? stretchInside(sourceWidth, sourceHeight, area.width, area.height)
+      : (settings.mode === "crop" ? coverInside : fitInside)(
+          sourceWidth,
+          sourceHeight,
+          area.width,
+          area.height,
+        );
 
   return {
     orientation,
@@ -184,7 +194,7 @@ export function loadA4Settings(
         : DEFAULT_A4_SETTINGS.equalMargins;
     return {
       enabled: data.enabled === true,
-      mode: isOneOf(data.mode, ["fit", "crop"] as const)
+      mode: isOneOf(data.mode, A4_MODES)
         ? data.mode
         : DEFAULT_A4_SETTINGS.mode,
       orientation: isOneOf(data.orientation, [
@@ -295,6 +305,34 @@ export function coverInside(
     width,
     height,
     scale,
+  };
+}
+
+/**
+ * Estira la imagen para cubrir todo el lienzo en ancho y alto sin recortar
+ * nada. Si la forma no coincide, la imagen se deforma. `scale` es la escala
+ * media (raíz del producto de las dos escalas).
+ */
+export function stretchInside(
+  sourceWidth: number,
+  sourceHeight: number,
+  targetWidth: number = A4_300_DPI.width,
+  targetHeight: number = A4_300_DPI.height,
+): FitRectangle {
+  if (sourceWidth <= 0 || sourceHeight <= 0) {
+    throw new Error("La imagen no tiene dimensiones válidas");
+  }
+  if (targetWidth <= 0 || targetHeight <= 0) {
+    throw new Error("El lienzo no tiene dimensiones válidas");
+  }
+  return {
+    x: 0,
+    y: 0,
+    width: targetWidth,
+    height: targetHeight,
+    scale: Math.sqrt(
+      (targetWidth / sourceWidth) * (targetHeight / sourceHeight),
+    ),
   };
 }
 

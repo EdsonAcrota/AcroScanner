@@ -10,6 +10,7 @@ import {
   normalizeMargins,
   saveA4Settings,
   setJpegDpi,
+  stretchInside,
   type A4Settings,
 } from "./paper";
 
@@ -206,6 +207,39 @@ describe("computeA4Layout", () => {
     expect(image.x).toBeLessThan(area.x);
     expect(image.x + image.width).toBeGreaterThan(area.x + area.width);
   });
+
+  it("en modo rellenar sin cortar cubre el área útil exacta, estirando en ambas direcciones", () => {
+    for (const [width, height] of [
+      [2000, 1000],
+      [800, 2400],
+      [2480, 3508],
+    ]) {
+      const layout = computeA4Layout(
+        width,
+        height,
+        settings({ orientation: "portrait", mode: "stretch" }),
+      );
+      const { image, area } = layout;
+      // Ningún lado queda blanco ni se recorta: la imagen coincide con el área.
+      expect(image.x).toBeCloseTo(area.x, 6);
+      expect(image.y).toBeCloseTo(area.y, 6);
+      expect(image.width).toBeCloseTo(area.width, 6);
+      expect(image.height).toBeCloseTo(area.height, 6);
+    }
+  });
+});
+
+describe("stretchInside", () => {
+  it("estira por separado ancho y alto aunque cambie la forma", () => {
+    const rect = stretchInside(1000, 1000, 2000, 500);
+    expect(rect).toMatchObject({ x: 0, y: 0, width: 2000, height: 500 });
+    expect(rect.scale).toBeCloseTo(1, 6);
+  });
+
+  it("rechaza dimensiones inválidas", () => {
+    expect(() => stretchInside(0, 10, 10, 10)).toThrow();
+    expect(() => stretchInside(10, 10, 10, 0)).toThrow();
+  });
 });
 
 describe("normalizeMargins", () => {
@@ -244,6 +278,13 @@ describe("recordar la elección", () => {
     });
     saveA4Settings(chosen, storage);
     expect(loadA4Settings(storage)).toEqual(chosen);
+  });
+
+  it("recuerda la opción «Rellenar sin cortar»", () => {
+    const storage = memoryStorage();
+    const chosen = settings({ enabled: true, mode: "stretch" });
+    saveA4Settings(chosen, storage);
+    expect(loadA4Settings(storage).mode).toBe("stretch");
   });
 
   it("ignora datos dañados", () => {
