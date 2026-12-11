@@ -17,6 +17,8 @@ export interface FinalImage {
   blob: Blob;
   width: number;
   height: number;
+  /** Tamaño de página en puntos si la imagen ya es una hoja A4 completa. */
+  page?: { width: number; height: number };
 }
 
 interface OcrPanelProps {
@@ -75,10 +77,7 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
       <p className="max-h-40 overflow-y-auto whitespace-pre-wrap rounded-lg bg-paper/70 px-3 py-2 text-xs leading-relaxed text-ink/70">
         {parts.map((part, index) =>
           part.match ? (
-            <mark
-              key={index}
-              className="rounded bg-amber-200 px-0.5 text-ink"
-            >
+            <mark key={index} className="rounded bg-amber-200 px-0.5 text-ink">
               {part.text}
             </mark>
           ) : (
@@ -222,7 +221,9 @@ export function OcrPanel({
       {busy && (
         <div className="mt-3" role="status" aria-live="polite">
           <div className="flex items-center justify-between text-[11px] font-medium text-ink/55">
-            <span>{progress ? stageLabel(progress.status) : "Preparando…"}</span>
+            <span>
+              {progress ? stageLabel(progress.status) : "Preparando…"}
+            </span>
             {percent !== null && <span>{percent}%</span>}
           </div>
           <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-line/70">

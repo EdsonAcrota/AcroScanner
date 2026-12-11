@@ -20,7 +20,15 @@ import {
   type FilterParams,
   type FinishParams,
 } from "../../vision/types";
-import type { A4Mode } from "../../vision/paper";
+import {
+  A4_DPI_OPTIONS,
+  MARGIN_PRESETS,
+  MAX_MARGIN_MM,
+  normalizeMargins,
+  type A4Layout,
+  type A4Margins,
+  type A4Settings,
+} from "../../vision/paper";
 
 interface FilterStepProps {
   previewUrl: string | null;
@@ -31,8 +39,9 @@ interface FilterStepProps {
   filter: FilterId;
   colorMode: ColorMode;
   params: FilterParams;
-  a4: boolean;
-  a4Mode: A4Mode;
+  a4: A4Settings;
+  /** Hoja A4 calculada para esta imagen, o `null` si A4 está apagado. */
+  a4Layout: A4Layout | null;
   refreshing: boolean;
   exporting: "jpg" | "pdf" | null;
   onFilter: (filter: FilterId) => void;
@@ -42,8 +51,8 @@ interface FilterStepProps {
   onPickColor: (relativeX: number, relativeY: number) => void;
   canUndo: boolean;
   onUndo: () => void;
-  onA4: (value: boolean) => void;
-  onA4Mode: (mode: A4Mode) => void;
+  /** `mergeKey` agrupa varios cambios seguidos de un mismo campo al deshacer. */
+  onA4: (settings: A4Settings, mergeKey?: string) => void;
   onSaveJpg: () => void;
   onSavePdf: () => void;
   onAdjust: () => void;
@@ -103,7 +112,7 @@ export function FilterStep({
   colorMode,
   params,
   a4,
-  a4Mode,
+  a4Layout,
   refreshing,
   exporting,
   onFilter,
@@ -113,7 +122,6 @@ export function FilterStep({
   canUndo,
   onUndo,
   onA4,
-  onA4Mode,
   onSaveJpg,
   onSavePdf,
   onAdjust,
@@ -138,7 +146,21 @@ export function FilterStep({
   return (
     <section className="mt-6 grid gap-4 lg:grid-cols-[1.15fr_0.85fr]">
       <div className="relative flex min-h-64 items-center justify-center overflow-hidden rounded-3xl border border-line bg-ink/90 p-3 sm:p-4">
-        {shownUrl ? (
+        {shownUrl && a4Layout ? (
+          <A4Preview
+            layout={a4Layout}
+            src={shownUrl}
+            alt={
+              comparing
+                ? "Documento enderezado sin mejoras"
+                : "Documento con la perspectiva corregida y el filtro aplicado"
+            }
+            width={width}
+            height={height}
+            picking={picking}
+            onClick={handleImageClick}
+          />
+        ) : shownUrl ? (
           <img
             src={shownUrl}
             alt={
@@ -159,7 +181,11 @@ export function FilterStep({
         )}
 
         <span className="absolute left-3 top-3 rounded-full bg-ink/70 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-widest text-white/70 backdrop-blur">
-          {a4 ? "2480 × 3508 px · A4" : `${width} × ${height} px`}
+          {a4Layout
+            ? `${a4Layout.pagePx.width} × ${a4Layout.pagePx.height} px · A4 ${
+                a4Layout.orientation === "portrait" ? "vertical" : "horizontal"
+              } · ${a4Layout.dpi} ppp`
+            : `${width} × ${height} px`}
         </span>
 
         {picking && (
@@ -266,54 +292,12 @@ export function FilterStep({
           />
         )}
 
-        <div className="mt-4 rounded-xl border border-line bg-paper/50 px-3.5 py-3">
-          <label className="flex items-start gap-3">
-            <input
-              type="checkbox"
-              checked={a4}
-              disabled={saving}
-              onChange={(event) => onA4(event.target.checked)}
-              className="mt-0.5 h-4 w-4 shrink-0 accent-teal"
-            />
-            <span>
-              <span className="block text-xs font-semibold text-ink/75">
-                Ajustar a A4
-              </span>
-              <span className="mt-0.5 block text-[11px] leading-relaxed text-ink/45">
-                2480 × 3508 px a 300 ppp, sin estirar la imagen.
-              </span>
-            </span>
-          </label>
-
-          {a4 && (
-            <div className="mt-3 grid grid-cols-2 gap-2 border-t border-line pt-3">
-              {(
-                [
-                  { id: "fit", label: "Márgenes blancos" },
-                  { id: "crop", label: "Recortar bordes" },
-                ] as const
-              ).map((option) => {
-                const active = option.id === a4Mode;
-                return (
-                  <button
-                    key={option.id}
-                    type="button"
-                    disabled={saving}
-                    onClick={() => onA4Mode(option.id)}
-                    aria-pressed={active}
-                    className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-60 ${
-                      active
-                        ? "bg-teal text-white"
-                        : "border border-line bg-white text-ink/55 hover:border-teal/40 hover:text-teal"
-                    }`}
-                  >
-                    {option.label}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        <A4Panel
+          settings={a4}
+          layout={a4Layout}
+          disabled={saving}
+          onChange={onA4}
+        />
 
         <div className="mt-4 rounded-xl border border-line bg-paper/50 px-3.5 py-3">
           <div className="flex items-center justify-between gap-2">
@@ -675,6 +659,327 @@ function FinishPanel({
           </>
         )}
       </div>
+    </div>
+  );
+}
+
+interface A4PreviewProps {
+  layout: A4Layout;
+  src: string;
+  alt: string;
+  width: number;
+  height: number;
+  picking: boolean;
+  onClick: (event: MouseEvent<HTMLImageElement>) => void;
+}
+
+/** Vista previa de la hoja A4 con los márgenes marcados con línea discontinua. */
+function A4Preview({
+  layout,
+  src,
+  alt,
+  width,
+  height,
+  picking,
+  onClick,
+}: A4PreviewProps) {
+  const { pagePx, area, image } = layout;
+  const pct = (value: number, total: number) => `${(value / total) * 100}%`;
+  const ratio = pagePx.width / pagePx.height;
+
+  return (
+    <div
+      data-testid="a4-page"
+      data-orientation={layout.orientation}
+      className="relative bg-white shadow-2xl"
+      style={{
+        width: `min(100%, calc(62vh * ${ratio}))`,
+        aspectRatio: `${pagePx.width} / ${pagePx.height}`,
+      }}
+    >
+      <div
+        className="absolute overflow-hidden"
+        style={{
+          left: pct(area.x, pagePx.width),
+          top: pct(area.y, pagePx.height),
+          width: pct(area.width, pagePx.width),
+          height: pct(area.height, pagePx.height),
+        }}
+      >
+        <img
+          src={src}
+          alt={alt}
+          width={width}
+          height={height}
+          onClick={onClick}
+          data-testid="finish-preview"
+          className={`absolute max-w-none ${
+            picking ? "cursor-crosshair ring-4 ring-amber-300" : ""
+          }`}
+          style={{
+            left: pct(image.x - area.x, area.width),
+            top: pct(image.y - area.y, area.height),
+            width: pct(image.width, area.width),
+            height: pct(image.height, area.height),
+          }}
+        />
+      </div>
+      <div
+        data-testid="a4-margins"
+        aria-hidden="true"
+        className="pointer-events-none absolute border border-dashed border-teal/70"
+        style={{
+          left: pct(area.x, pagePx.width),
+          top: pct(area.y, pagePx.height),
+          width: pct(area.width, pagePx.width),
+          height: pct(area.height, pagePx.height),
+        }}
+      />
+    </div>
+  );
+}
+
+interface A4PanelProps {
+  settings: A4Settings;
+  layout: A4Layout | null;
+  disabled: boolean;
+  onChange: (settings: A4Settings, mergeKey?: string) => void;
+}
+
+const MARGIN_FIELDS: { key: keyof A4Margins; label: string }[] = [
+  { key: "top", label: "Superior" },
+  { key: "bottom", label: "Inferior" },
+  { key: "left", label: "Izquierdo" },
+  { key: "right", label: "Derecho" },
+];
+
+const ORIENTATIONS = [
+  { id: "auto", label: "Automática" },
+  { id: "portrait", label: "Vertical" },
+  { id: "landscape", label: "Horizontal" },
+] as const;
+
+const FIT_MODES = [
+  { id: "fit", label: "Fondo blanco", hint: "Se ve toda la hoja" },
+  { id: "crop", label: "Llenar y recortar", hint: "Sin franjas blancas" },
+] as const;
+
+function ChoiceRow<T extends string | number>({
+  label,
+  options,
+  value,
+  disabled,
+  onSelect,
+}: {
+  label: string;
+  options: readonly { id: T; label: string }[];
+  value: T;
+  disabled: boolean;
+  onSelect: (id: T) => void;
+}) {
+  return (
+    <div role="group" aria-label={label}>
+      <span className="text-[11px] font-semibold text-ink/55">{label}</span>
+      <div
+        className="mt-1 grid gap-1.5"
+        style={{
+          gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))`,
+        }}
+      >
+        {options.map((option) => {
+          const active = option.id === value;
+          return (
+            <button
+              key={String(option.id)}
+              type="button"
+              disabled={disabled}
+              onClick={() => onSelect(option.id)}
+              aria-pressed={active}
+              className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition disabled:opacity-60 ${
+                active
+                  ? "bg-teal text-white"
+                  : "border border-line bg-white text-ink/55 hover:border-teal/40 hover:text-teal"
+              }`}
+            >
+              {option.label}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** Encuadre en hoja A4: márgenes, orientación, ajuste y resolución. */
+function A4Panel({ settings, layout, disabled, onChange }: A4PanelProps) {
+  const set = (patch: Partial<A4Settings>, mergeKey?: string) =>
+    onChange({ ...settings, ...patch }, mergeKey);
+  const { margins, equalMargins } = settings;
+  const activePreset = MARGIN_PRESETS.find(
+    (preset) =>
+      equalMargins &&
+      margins.top === preset.mm &&
+      margins.bottom === preset.mm &&
+      margins.left === preset.mm &&
+      margins.right === preset.mm,
+  );
+
+  const setMargin = (key: keyof A4Margins, value: number) => {
+    const next = equalMargins
+      ? { top: value, bottom: value, left: value, right: value }
+      : { ...margins, [key]: value };
+    set(
+      { margins: normalizeMargins(next, equalMargins) },
+      `a4.margin.${equalMargins ? "all" : key}`,
+    );
+  };
+
+  return (
+    <div
+      className="mt-4 rounded-xl border border-line bg-paper/50 px-3.5 py-3"
+      data-testid="a4-panel"
+    >
+      <label className="flex items-start gap-3">
+        <input
+          type="checkbox"
+          checked={settings.enabled}
+          disabled={disabled}
+          onChange={(event) => set({ enabled: event.target.checked })}
+          className="mt-0.5 h-4 w-4 shrink-0 accent-teal"
+        />
+        <span>
+          <span className="block text-xs font-semibold text-ink/75">
+            Encuadrar en hoja A4
+          </span>
+          <span className="mt-0.5 block text-[11px] leading-relaxed text-ink/45">
+            {layout
+              ? `Hoja de ${layout.pageMm.width} × ${layout.pageMm.height} mm. El JPG y el PDF salen en ese tamaño.`
+              : "Coloca el documento en una hoja de 210 × 297 mm con los márgenes que elijas."}
+          </span>
+        </span>
+      </label>
+
+      {settings.enabled && (
+        <div className="mt-3 space-y-3 border-t border-line pt-3">
+          <div role="group" aria-label="Márgenes">
+            <span className="text-[11px] font-semibold text-ink/55">
+              Márgenes
+            </span>
+            <div className="mt-1 grid grid-cols-3 gap-1.5">
+              {MARGIN_PRESETS.map((preset) => {
+                const active = activePreset?.id === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={active}
+                    onClick={() =>
+                      set({
+                        equalMargins: true,
+                        margins: {
+                          top: preset.mm,
+                          bottom: preset.mm,
+                          left: preset.mm,
+                          right: preset.mm,
+                        },
+                      })
+                    }
+                    className={`rounded-lg px-1.5 py-1.5 text-[11px] font-semibold transition disabled:opacity-60 ${
+                      active
+                        ? "bg-teal text-white"
+                        : "border border-line bg-white text-ink/55 hover:border-teal/40 hover:text-teal"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={equalMargins}
+              disabled={disabled}
+              onChange={(event) =>
+                set({
+                  equalMargins: event.target.checked,
+                  margins: normalizeMargins(margins, event.target.checked),
+                })
+              }
+              className="h-4 w-4 shrink-0 accent-teal"
+            />
+            <span className="text-[11px] font-semibold text-ink/65">
+              Márgenes iguales
+            </span>
+          </label>
+
+          <div
+            className={`grid gap-2 ${equalMargins ? "grid-cols-1" : "grid-cols-2"}`}
+          >
+            {(equalMargins
+              ? [{ key: "top" as const, label: "Margen" }]
+              : MARGIN_FIELDS
+            ).map((field) => (
+              <label key={field.key} className="block">
+                <span className="text-[11px] font-medium text-ink/55">
+                  {field.label} (mm)
+                </span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  min={0}
+                  max={MAX_MARGIN_MM}
+                  step={1}
+                  value={margins[field.key]}
+                  disabled={disabled}
+                  aria-label={`${field.label} en milímetros`}
+                  onChange={(event) => {
+                    if (event.target.value === "") return;
+                    setMargin(field.key, Number(event.target.value));
+                  }}
+                  className="mt-0.5 w-full rounded-lg border border-line bg-white px-2 py-1.5 text-xs font-semibold text-ink/75 focus:border-teal focus:outline-none disabled:opacity-60"
+                />
+              </label>
+            ))}
+          </div>
+
+          <ChoiceRow
+            label="Orientación"
+            options={ORIENTATIONS}
+            value={settings.orientation}
+            disabled={disabled}
+            onSelect={(orientation) => set({ orientation })}
+          />
+
+          <div>
+            <ChoiceRow
+              label="Ajuste"
+              options={FIT_MODES}
+              value={settings.mode}
+              disabled={disabled}
+              onSelect={(mode) => set({ mode })}
+            />
+            <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
+              {FIT_MODES.find((mode) => mode.id === settings.mode)?.hint}. La
+              imagen nunca se estira.
+            </p>
+          </div>
+
+          <ChoiceRow
+            label="Resolución"
+            options={A4_DPI_OPTIONS.map((dpi) => ({
+              id: dpi,
+              label: `${dpi} ppp`,
+            }))}
+            value={settings.dpi}
+            disabled={disabled}
+            onSelect={(dpi) => set({ dpi })}
+          />
+        </div>
+      )}
     </div>
   );
 }

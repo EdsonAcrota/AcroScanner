@@ -32,7 +32,13 @@ import {
   type EdgeHandles,
 } from "../../vision/curve";
 import { isConvex, quadArea, type Quad } from "../../vision/geometry";
-import { A4_300_DPI, fitBlobToA4, type A4Mode } from "../../vision/paper";
+import {
+  composeA4,
+  computeA4Layout,
+  loadA4Settings,
+  saveA4Settings,
+  type A4Settings,
+} from "../../vision/paper";
 import {
   DEFAULT_FILTER_PARAMS,
   type ColorMode,
@@ -54,6 +60,7 @@ interface FinishSettings {
   filter: FilterId;
   colorMode: ColorMode;
   params: FilterParams;
+  a4: A4Settings;
 }
 
 const MAX_UNDO = 40;
@@ -107,8 +114,8 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
   const [filter, setFilter] = useState<FilterId>("docs");
   const [colorMode, setColorMode] = useState<ColorMode>("color");
   const [params, setParams] = useState<FilterParams>(DEFAULT_FILTER_PARAMS);
-  const [a4, setA4] = useState(false);
-  const [a4Mode, setA4Mode] = useState<A4Mode>("fit");
+  /** Encuadre en hoja A4: se recuerda la última elección (apagado al inicio). */
+  const [a4, setA4] = useState<A4Settings>(() => loadA4Settings());
   const [history, setHistory] = useState<FinishSettings[]>([]);
   const lastChangeKey = useRef<string | null>(null);
   const [filteredPreview, setFilteredPreview] = useState<Blob | null>(null);
@@ -144,8 +151,6 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         setGuides([]);
         setVerticalGuides([]);
         setShowGrid(true);
-        setA4(false);
-        setA4Mode("fit");
         setWarped(null);
         setFilteredPreview(null);
         setStep("adjust");
@@ -268,15 +273,16 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
       if (mergeKey === null || mergeKey !== lastChangeKey.current) {
         setHistory((current) => [
           ...current.slice(-(MAX_UNDO - 1)),
-          { filter, colorMode, params },
+          { filter, colorMode, params, a4 },
         ]);
       }
       lastChangeKey.current = mergeKey;
       if (next.filter !== undefined) setFilter(next.filter);
       if (next.colorMode !== undefined) setColorMode(next.colorMode);
       if (next.params !== undefined) setParams(next.params);
+      if (next.a4 !== undefined) setA4(next.a4);
     },
-    [filter, colorMode, params],
+    [filter, colorMode, params, a4],
   );
 
   const handleUndo = useCallback(() => {
@@ -287,7 +293,20 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     setFilter(previous.filter);
     setColorMode(previous.colorMode);
     setParams(previous.params);
+    setA4(previous.a4);
   }, [history]);
+
+  useEffect(() => {
+    saveA4Settings(a4);
+  }, [a4]);
+
+  const a4Layout = useMemo(
+    () =>
+      a4.enabled && warped
+        ? computeA4Layout(warped.width, warped.height, a4)
+        : null,
+    [a4, warped],
+  );
 
   const handlePickColor = useCallback(
     async (relativeX: number, relativeY: number) => {
@@ -373,26 +392,29 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     setParams(DEFAULT_FILTER_PARAMS);
     setHistory([]);
     lastChangeKey.current = null;
-    setA4(false);
-    setA4Mode("fit");
     setError(null);
     void reset().catch(() => undefined);
   }, [reset]);
 
   /**
    * Imagen final para cualquier exportación. Si A4 está activo se compone
-   * sobre un lienzo 2480 × 3508 sin estirar la foto.
+   * sobre una hoja A4 real (tamaño según la resolución) con los márgenes
+   * elegidos, sin estirar la foto; el PDF usa entonces una página del mismo
+   * tamaño y orientación.
    */
   const renderFinalImage = useCallback(async () => {
     if (!warped) throw new Error("Todavía no hay una imagen enderezada");
     const filtered = await exportJpeg(filter, colorMode, params);
-    const blob = a4 ? await fitBlobToA4(filtered, a4Mode) : filtered;
+    if (!a4Layout) {
+      return { blob: filtered, width: warped.width, height: warped.height };
+    }
     return {
-      blob,
-      width: a4 ? A4_300_DPI.width : warped.width,
-      height: a4 ? A4_300_DPI.height : warped.height,
+      blob: await composeA4(filtered, a4Layout),
+      width: a4Layout.pagePx.width,
+      height: a4Layout.pagePx.height,
+      page: a4Layout.pagePt,
     };
-  }, [warped, exportJpeg, filter, colorMode, params, a4, a4Mode]);
+  }, [warped, exportJpeg, filter, colorMode, params, a4Layout]);
 
   const handleSave = useCallback(async () => {
     if (!warped) return;
@@ -752,7 +774,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
             colorMode={colorMode}
             params={params}
             a4={a4}
-            a4Mode={a4Mode}
+            a4Layout={a4Layout}
             refreshing={refreshing}
             exporting={exporting}
             onFilter={(next) => changeFinish({ filter: next })}
@@ -763,15 +785,16 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
             onPickColor={(x, y) => void handlePickColor(x, y)}
             canUndo={history.length > 0}
             onUndo={handleUndo}
-            onA4={setA4}
-            onA4Mode={setA4Mode}
+            onA4={(next, mergeKey) =>
+              changeFinish({ a4: next }, mergeKey ?? null)
+            }
             onSaveJpg={() => void handleSave()}
             onSavePdf={() => void handleSavePdf()}
             onAdjust={handleAdjust}
             onRestart={handleRestart}
           />
           <OcrPanel
-            key={`${filter}-${colorMode}-${JSON.stringify(params)}-${a4}-${a4Mode}`}
+            key={`${filter}-${colorMode}-${JSON.stringify(params)}-${JSON.stringify(a4)}`}
             baseName={baseName}
             onToast={setToast}
             onSaveToLibrary={async (ocr) => {

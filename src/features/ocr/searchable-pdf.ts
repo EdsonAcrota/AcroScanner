@@ -4,6 +4,11 @@ export interface PdfImage {
   blob: Blob;
   width: number;
   height: number;
+  /**
+   * Tamaño de página en puntos cuando la imagen ya es una hoja completa (A4
+   * con sus márgenes). La imagen ocupa entonces toda la página, sin margen extra.
+   */
+  page?: { width: number; height: number };
 }
 
 export interface PdfPageInput {
@@ -26,9 +31,7 @@ function normalizeWhitespace(text: string): string {
 
 /** Helvetica (WinAnsi) no puede dibujar emojis ni glifos fuera de Latin-1. */
 function sanitizeForWinAnsi(text: string): string {
-  return text
-    .replace(/\u00a0/g, " ")
-    .replace(/[^\u0020-\u00ff\u20ac]/g, "");
+  return text.replace(/\u00a0/g, " ").replace(/[^\u0020-\u00ff\u20ac]/g, "");
 }
 
 type PdfPage = import("pdf-lib").PDFPage;
@@ -47,16 +50,18 @@ function drawPage(
 ): void {
   const { image, words } = input;
 
-  const availableWidth = A4.width - MARGIN * 2;
-  const availableHeight = A4.height - MARGIN * 2;
+  const pageSize = image.page ?? A4;
+  const margin = image.page ? 0 : MARGIN;
+  const availableWidth = pageSize.width - margin * 2;
+  const availableHeight = pageSize.height - margin * 2;
   const scale = Math.min(
     availableWidth / image.width,
     availableHeight / image.height,
   );
   const drawWidth = image.width * scale;
   const drawHeight = image.height * scale;
-  const offsetX = (A4.width - drawWidth) / 2;
-  const offsetY = (A4.height - drawHeight) / 2;
+  const offsetX = (pageSize.width - drawWidth) / 2;
+  const offsetY = (pageSize.height - drawHeight) / 2;
 
   page.drawImage(jpg, {
     x: offsetX,
@@ -93,10 +98,7 @@ function drawPage(
   }
 }
 
-async function buildPdf(
-  pages: PdfPageInput[],
-  title: string,
-): Promise<Blob> {
+async function buildPdf(pages: PdfPageInput[], title: string): Promise<Blob> {
   const { PDFDocument, StandardFonts, rgb } = await import("pdf-lib");
   const pdf = await PDFDocument.create();
   pdf.setTitle(title);
@@ -112,7 +114,8 @@ async function buildPdf(
         ? await pdf.embedPng(bytes)
         : await pdf.embedJpg(bytes);
 
-    const page = pdf.addPage([A4.width, A4.height]);
+    const size = input.image.page ?? A4;
+    const page = pdf.addPage([size.width, size.height]);
     drawPage(page, font, { rgb }, input, embedded);
   }
 
