@@ -15,10 +15,6 @@ function looksLikeImage(file: File): boolean {
   return IMAGE_NAME.test(file.name);
 }
 
-export function isImageFile(file: File): boolean {
-  return looksLikeImage(file);
-}
-
 export function validateImageFile(file: File): string | null {
   if (!looksLikeImage(file)) {
     return "El archivo no parece una imagen. Elige un JPG, PNG o WebP.";

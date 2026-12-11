@@ -135,15 +135,3 @@ export function changedTombstones(db, since, limit = 200) {
     )
     .all(since, limit);
 }
-
-export function maxServerTime(db) {
-  const row = db
-    .prepare(
-      `SELECT MAX(value) AS value FROM (
-         SELECT MAX(server_updated_at) AS value FROM documents
-         UNION ALL SELECT MAX(deleted_at) FROM tombstones
-       )`,
-    )
-    .get();
-  return row?.value ?? 0;
-}

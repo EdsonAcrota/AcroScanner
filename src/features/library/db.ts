@@ -86,10 +86,6 @@ export function closeDb(): void {
   dbInstance = null;
 }
 
-export function createDb(name: string): LibraryDB {
-  return new LibraryDB(name);
-}
-
 export function newId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();

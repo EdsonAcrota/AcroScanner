@@ -145,15 +145,6 @@ export function CloseIcon(props: IconProps) {
   );
 }
 
-export function MoveIcon(props: IconProps) {
-  return (
-    <IconBase {...props}>
-      <path d="M12 3v18M3 12h18" />
-      <path d="m9 6 3-3 3 3M9 18l3 3 3-3M6 9l-3 3 3 3M18 9l3 3-3 3" />
-    </IconBase>
-  );
-}
-
 export function ZoomInIcon(props: IconProps) {
   return (
     <IconBase {...props}>
@@ -302,19 +293,3 @@ export function GuidesIcon(props: IconProps) {
   );
 }
 
-export function InfoIcon(props: IconProps) {
-  return (
-    <IconBase {...props}>
-      <circle cx="12" cy="12" r="9" />
-      <path d="M12 11v5M12 8h.01" />
-    </IconBase>
-  );
-}
-
-export function TextIcon(props: IconProps) {
-  return (
-    <IconBase {...props}>
-      <path d="M5 6V4h14v2M12 4v16M9 20h6" />
-    </IconBase>
-  );
-}
