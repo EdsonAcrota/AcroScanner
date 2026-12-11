@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { Quad } from "./geometry";
+import type { Point, Quad } from "./geometry";
 import {
   addGuide,
   applyHomography,
-  columnProfile,
+  buildFlattenGrid,
+  createFlattener,
+  curveFunction,
+  evalCurve,
   defaultEdges,
   defaultGuideLine,
   edgeLine,
@@ -14,8 +17,6 @@ import {
   isFlat,
   MAX_GUIDES,
   nextGuideFraction,
-  rectifiedColumn,
-  rectifiedRow,
   refitEdges,
   refitGuides,
   sampleGuide,
@@ -123,6 +124,28 @@ describe("líneas guía opcionales", () => {
     expect(line.right.y).toBeCloseTo(360, 5);
   });
 
+  it("una guía, aunque sea recta, hace que se aplane", () => {
+    const [guide] = addGuide([], quad);
+    expect(isFlat(quad, { edges: defaultEdges(quad), guides: [guide] })).toBe(
+      false,
+    );
+    const [column] = addGuide([], quad, "vertical");
+    expect(
+      isFlat(quad, {
+        edges: defaultEdges(quad),
+        guides: [],
+        verticalGuides: [column],
+      }),
+    ).toBe(false);
+  });
+
+  it("una guía vertical se apoya en los bordes superior e inferior", () => {
+    const line = defaultGuideLine(quad, 0.25, "vertical");
+    expect(line.left).toEqual({ x: 250, y: 100 });
+    expect(line.right).toEqual({ x: 250, y: 1000 });
+    expect(line.middle).toEqual({ x: 250, y: 550 });
+  });
+
   it("una guía curvada hace que se aplane", () => {
     const [guide] = addGuide([], quad);
     const curved = { ...guide, middle: { x: 400, y: 600 } };
@@ -197,82 +220,211 @@ describe("applyHomography", () => {
   });
 });
 
-describe("columnProfile", () => {
-  it("es cero en una guía recta", () => {
-    const profile = columnProfile(
-      [
-        { x: 0, y: 50 },
-        { x: 50, y: 50 },
-        { x: 99, y: 50 },
-      ],
-      100,
+// --- Aplanado con guías -----------------------------------------------------
+
+const W = 400;
+const H = 600;
+
+/** Curva de tres puntos ya en el espacio enderezado, muestreada. */
+function curve(left: Point, middle: Point, right: Point): Point[] {
+  return sampleGuide({ left, middle, right }, 96);
+}
+
+function straightFrame() {
+  return {
+    top: curve({ x: 0, y: 0 }, { x: W / 2 - 0.5, y: 0 }, { x: W - 1, y: 0 }),
+    bottom: curve(
+      { x: 0, y: H - 1 },
+      { x: W / 2 - 0.5, y: H - 1 },
+      { x: W - 1, y: H - 1 },
+    ),
+    left: curve({ x: 0, y: 0 }, { x: 0, y: H / 2 - 0.5 }, { x: 0, y: H - 1 }),
+    right: curve(
+      { x: W - 1, y: 0 },
+      { x: W - 1, y: H / 2 - 0.5 },
+      { x: W - 1, y: H - 1 },
+    ),
+    guides: [] as Point[][],
+    verticalGuides: [] as Point[][],
+  };
+}
+
+/** Distancia de un punto a una polilínea. */
+function distanceToCurve(point: Point, points: Point[]): number {
+  let best = Infinity;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const length = dx * dx + dy * dy;
+    const t =
+      length < 1e-12
+        ? 0
+        : Math.min(
+            1,
+            Math.max(0, ((point.x - a.x) * dx + (point.y - a.y) * dy) / length),
+          );
+    best = Math.min(
+      best,
+      Math.hypot(point.x - (a.x + dx * t), point.y - (a.y + dy * t)),
     );
-    expect(Array.from(profile.shift).every((value) => value === 0)).toBe(true);
-    expect(profile.base[40]).toBeCloseTo(50, 6);
-  });
+  }
+  return best;
+}
 
-  it("recoge la flecha en el centro y vale cero en los extremos", () => {
-    const line: GuideLine = {
-      left: { x: 0, y: 100 },
-      middle: { x: 300, y: 130 },
-      right: { x: 600, y: 100 },
-    };
-    const profile = columnProfile(sampleGuide(line, 64), 601);
-    expect(profile.shift[0]).toBe(0);
-    expect(profile.shift[600]).toBe(0);
-    expect(profile.shift[300]).toBeCloseTo(30, 1);
-    expect(profile.base[300]).toBeCloseTo(100, 6);
-  });
-});
+/**
+ * Dónde cae en el resultado un punto del espacio enderezado: el píxel cuyo
+ * origen está más cerca (búsqueda directa, solo para las pruebas).
+ */
+function whereItLands(
+  flattener: ReturnType<typeof createFlattener>,
+  target: Point,
+): Point {
+  const out = { x: 0, y: 0 };
+  let best = Infinity;
+  let found = { x: 0, y: 0 };
+  for (let v = 0; v < H; v += 1) {
+    for (let u = 0; u < W; u += 1) {
+      flattener.map(u, v, out);
+      const d = (out.x - target.x) ** 2 + (out.y - target.y) ** 2;
+      if (d < best) {
+        best = d;
+        found = { x: u, y: v };
+      }
+    }
+  }
+  return found;
+}
 
-describe("rectifiedRow", () => {
-  it("con curvas rectas no cambia la fila", () => {
-    const anchors = [
-      { base: 0, shift: 0 },
-      { base: 100, shift: 0 },
-      { base: 200, shift: 0 },
-    ];
-    expect(rectifiedRow(150, anchors)).toBe(150);
-    expect(rectifiedRow(150, [])).toBe(150);
-  });
-
-  it("lleva cada curva a su cuerda e interpola entre vecinas", () => {
-    const anchors = [
-      { base: 0, shift: 10 },
-      { base: 100, shift: 20 },
-      { base: 200, shift: 40 },
-    ];
-    expect(rectifiedRow(0, anchors)).toBe(10);
-    expect(rectifiedRow(50, anchors)).toBe(65);
-    expect(rectifiedRow(100, anchors)).toBe(120);
-    expect(rectifiedRow(150, anchors)).toBe(180);
-    expect(rectifiedRow(200, anchors)).toBe(240);
-  });
-
-  it("fuera de las curvas mantiene el desplazamiento del extremo", () => {
-    const anchors = [
-      { base: 10, shift: 5 },
-      { base: 90, shift: -5 },
-    ];
-    expect(rectifiedRow(0, anchors)).toBe(5);
-    expect(rectifiedRow(100, anchors)).toBe(95);
-  });
-
-  it("si dos curvas casi coinciden usa el desplazamiento medio", () => {
-    const anchors = [
-      { base: 100, shift: 10 },
-      { base: 100.5, shift: 30 },
-      { base: 300, shift: 0 },
-    ];
-    expect(rectifiedRow(100.2, anchors)).toBeCloseTo(120.2, 6);
+describe("curveFunction / evalCurve", () => {
+  it("interpola entre muestras y sigue recta fuera de ellas", () => {
+    const fn = curveFunction([
+      { x: 10, y: 0 },
+      { x: 0, y: 10 },
+      { x: 20, y: 10 },
+    ]);
+    expect(evalCurve(fn, 5)).toBeCloseTo(5, 9);
+    expect(evalCurve(fn, 15)).toBeCloseTo(5, 9);
+    expect(evalCurve(fn, 30)).toBeCloseTo(20, 9);
+    expect(evalCurve(fn, -10)).toBeCloseTo(20, 9);
   });
 });
 
-describe("rectifiedColumn", () => {
-  it("reparte el desplazamiento de los lados a lo ancho", () => {
-    expect(rectifiedColumn(0, 101, 10, -20)).toBe(10);
-    expect(rectifiedColumn(100, 101, 10, -20)).toBe(80);
-    expect(rectifiedColumn(50, 101, 10, -20)).toBe(45);
-    expect(rectifiedColumn(50, 101, 0, 0)).toBe(50);
+describe("aplanado con guías horizontales y verticales", () => {
+  it("con todo recto y sin guías no mueve nada", () => {
+    const flattener = createFlattener(buildFlattenGrid(straightFrame(), W, H));
+    const out = { x: 0, y: 0 };
+    for (const [u, v] of [
+      [0, 0],
+      [123, 456],
+      [W - 1, H - 1],
+      [W - 1, 0],
+    ]) {
+      flattener.map(u, v, out);
+      expect(out.x).toBeCloseTo(u, 6);
+      expect(out.y).toBeCloseTo(v, 6);
+    }
+  });
+
+  it("una guía horizontal curvada e inclinada queda en una sola fila", () => {
+    const frame = straightFrame();
+    const guide = curve(
+      { x: 0, y: 280 },
+      { x: W / 2, y: 345 },
+      { x: W - 1, y: 320 },
+    );
+    frame.guides = [guide];
+    const grid = buildFlattenGrid(frame, W, H);
+    expect(grid.rows).toHaveLength(3);
+    const row = grid.rows[1];
+    expect(Number.isInteger(row)).toBe(true);
+    const flattener = createFlattener(grid);
+
+    // Toda la fila de la guía viene de la guía.
+    const out = { x: 0, y: 0 };
+    for (let u = 0; u < W; u += 7) {
+      flattener.map(u, row, out);
+      expect(distanceToCurve(out, guide)).toBeLessThan(0.01);
+    }
+    // Y al revés: los puntos de la guía caen todos en esa fila.
+    for (const index of [0, 20, 48, 70, 96]) {
+      const landed = whereItLands(flattener, guide[index]);
+      expect(Math.abs(landed.y - row)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("una guía vertical queda en una sola columna", () => {
+    const frame = straightFrame();
+    const guide = curve(
+      { x: 150, y: 0 },
+      { x: 110, y: H / 2 },
+      { x: 135, y: H - 1 },
+    );
+    frame.verticalGuides = [guide];
+    const grid = buildFlattenGrid(frame, W, H);
+    expect(grid.cols).toHaveLength(3);
+    const column = grid.cols[1];
+    const flattener = createFlattener(grid);
+
+    const out = { x: 0, y: 0 };
+    for (let v = 0; v < H; v += 9) {
+      flattener.map(column, v, out);
+      expect(distanceToCurve(out, guide)).toBeLessThan(0.01);
+    }
+    for (const index of [0, 30, 48, 80, 96]) {
+      const landed = whereItLands(flattener, guide[index]);
+      expect(Math.abs(landed.x - column)).toBeLessThanOrEqual(1);
+    }
+  });
+
+  it("varias guías de los dos tipos con bordes curvados quedan rectas a la vez", () => {
+    const frame = straightFrame();
+    frame.top = curve({ x: 0, y: 0 }, { x: W / 2, y: 25 }, { x: W - 1, y: 0 });
+    frame.left = curve({ x: 0, y: 0 }, { x: 18, y: H / 2 }, { x: 0, y: H - 1 });
+    const guides = [
+      curve({ x: 0, y: 150 }, { x: W / 2, y: 180 }, { x: W - 1, y: 145 }),
+      curve({ x: 0, y: 330 }, { x: W / 2, y: 350 }, { x: W - 1, y: 310 }),
+      curve({ x: 0, y: 470 }, { x: W / 2, y: 500 }, { x: W - 1, y: 480 }),
+    ];
+    const verticals = [
+      curve({ x: 120, y: 0 }, { x: 105, y: H / 2 }, { x: 118, y: H - 1 }),
+      curve({ x: 280, y: 0 }, { x: 290, y: H / 2 }, { x: 270, y: H - 1 }),
+    ];
+    // El orden en que se agregan no importa.
+    frame.guides = [guides[2], guides[0], guides[1]];
+    frame.verticalGuides = [verticals[1], verticals[0]];
+    const grid = buildFlattenGrid(frame, W, H);
+    expect(grid.rows).toHaveLength(5);
+    expect(grid.cols).toHaveLength(4);
+    const flattener = createFlattener(grid);
+    const out = { x: 0, y: 0 };
+
+    const horizontals = [frame.top, ...guides, frame.bottom];
+    horizontals.forEach((points, k) => {
+      for (let u = 0; u < W; u += 11) {
+        flattener.map(u, grid.rows[k], out);
+        expect(distanceToCurve(out, points)).toBeLessThan(0.01);
+      }
+    });
+    const columns = [frame.left, ...verticals, frame.right];
+    columns.forEach((points, j) => {
+      for (let v = 0; v < H; v += 13) {
+        flattener.map(grid.cols[j], v, out);
+        expect(distanceToCurve(out, points)).toBeLessThan(0.01);
+      }
+    });
+    // Los cruces de las guías caen en su fila y su columna.
+    const landed = whereItLands(flattener, grid.nodes[2][1]);
+    expect(landed).toEqual({ x: grid.cols[1], y: grid.rows[2] });
+  });
+
+  it("descarta una guía fuera de la hoja o encima de otra", () => {
+    const frame = straightFrame();
+    const flat = (y: number) =>
+      curve({ x: 0, y }, { x: W / 2, y }, { x: W - 1, y });
+    frame.guides = [flat(200), flat(201), flat(H + 50), flat(-20)];
+    const grid = buildFlattenGrid(frame, W, H);
+    expect(grid.rows).toEqual([0, 200, H - 1]);
   });
 });

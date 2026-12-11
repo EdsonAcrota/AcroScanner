@@ -101,6 +101,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
   const [quad, setQuad] = useState<Quad | null>(null);
   const [edges, setEdges] = useState<EdgeHandles | null>(null);
   const [guides, setGuides] = useState<CurveGuide[]>([]);
+  const [verticalGuides, setVerticalGuides] = useState<CurveGuide[]>([]);
   const [showGrid, setShowGrid] = useState(true);
   const [warped, setWarped] = useState<WarpedImage | null>(null);
   const [filter, setFilter] = useState<FilterId>("docs");
@@ -141,6 +142,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         setQuad(loaded.corners);
         setEdges(defaultEdges(loaded.corners));
         setGuides([]);
+        setVerticalGuides([]);
         setShowGrid(true);
         setA4(false);
         setA4Mode("fit");
@@ -210,6 +212,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         setQuad(rotated.corners);
         setEdges(defaultEdges(rotated.corners));
         setGuides([]);
+        setVerticalGuides([]);
         setWarped(null);
         setFilteredPreview(null);
       } catch (cause) {
@@ -221,7 +224,11 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     [image, rotate],
   );
 
-  const flatPage = isFlat(quad, edges ? { edges, guides } : null);
+  const curvature = useMemo(
+    () => (edges ? { edges, guides, verticalGuides } : null),
+    [edges, guides, verticalGuides],
+  );
+  const flatPage = isFlat(quad, curvature);
 
   const handleWarp = useCallback(async () => {
     if (!quad || !cornersValid) return;
@@ -230,7 +237,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     try {
       const result = await warp(
         quad,
-        edges && !flatPage ? { edges, guides } : null,
+        curvature && !flatPage ? curvature : null,
       );
       setWarped(result);
       setFilteredPreview(null);
@@ -240,7 +247,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     } finally {
       setBusy(null);
     }
-  }, [quad, cornersValid, edges, guides, flatPage, warp]);
+  }, [quad, cornersValid, curvature, flatPage, warp]);
 
   /**
    * Vuelve al paso de puntos conservando esquinas, bordes curvos y guías tal
@@ -318,6 +325,9 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
           current ? refitEdges(current, quad, next) : current,
         );
         setGuides((current) => refitGuides(current, quad, next));
+        setVerticalGuides((current) =>
+          refitGuides(current, quad, next, "vertical"),
+        );
       }
       setQuad(next);
     },
@@ -339,12 +349,22 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     setGuides((current) => current.filter((_, i) => i !== index));
   }, []);
 
+  const handleAddVerticalGuide = useCallback(() => {
+    if (quad)
+      setVerticalGuides((current) => addGuide(current, quad, "vertical"));
+  }, [quad]);
+
+  const removeVerticalGuide = useCallback((index: number) => {
+    setVerticalGuides((current) => current.filter((_, i) => i !== index));
+  }, []);
+
   const handleRestart = useCallback(() => {
     setStep("capture");
     setImage(null);
     setQuad(null);
     setEdges(null);
     setGuides([]);
+    setVerticalGuides([]);
     setShowGrid(true);
     setWarped(null);
     setFilteredPreview(null);
@@ -546,10 +566,12 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
             quad={quad}
             edges={edges}
             guides={guides}
+            verticalGuides={verticalGuides}
             showGrid={showGrid}
             onChange={handleQuadChange}
             onEdges={setEdges}
             onGuides={setGuides}
+            onVerticalGuides={setVerticalGuides}
           />
 
           <div className="flex flex-col rounded-3xl border border-line bg-white/75 p-4 sm:p-5">
@@ -631,58 +653,31 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
                 )}
               </div>
 
-              <div className="mt-3 border-t border-line pt-3">
-                <span className="flex items-baseline justify-between gap-3">
-                  <span className="text-xs font-semibold text-ink/70">
-                    Líneas guía
-                  </span>
-                  <span className="text-[11px] font-medium text-ink/45">
-                    {guides.length === 0
-                      ? "Ninguna"
-                      : `${guides.length} de ${MAX_GUIDES}`}
-                  </span>
-                </span>
-                <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
-                  Opcional. Agrega las líneas que necesites y lleva sus tres
-                  puntos sobre un renglón de texto curvado.
-                </p>
-                {guides.length > 0 && (
-                  <ul className="mt-2 flex flex-wrap gap-1.5">
-                    {guides.map((_, index) => (
-                      <li key={index}>
-                        <button
-                          type="button"
-                          onClick={() => removeGuide(index)}
-                          aria-label={`Quitar línea guía ${index + 1}`}
-                          className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] font-semibold text-amber-700 transition hover:border-red-200 hover:bg-red-50 hover:text-red-700"
-                        >
-                          Guía {index + 1}
-                          <CloseIcon className="h-3 w-3" />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
-                <div className="mt-2 flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    disabled={guides.length >= MAX_GUIDES}
-                    onClick={handleAddGuide}
-                    className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal disabled:opacity-50"
-                  >
-                    + Agregar línea guía
-                  </button>
-                  {guides.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => setGuides([])}
-                      className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
-                    >
-                      Quitar todas
-                    </button>
-                  )}
-                </div>
-              </div>
+              <GuideList
+                title="Líneas guía horizontales"
+                help="Opcional. Lleva sus tres puntos sobre un renglón de texto: en el resultado quedará como una línea horizontal recta."
+                chip="Guía"
+                removeLabel="Quitar línea guía"
+                addLabel="+ Agregar línea horizontal"
+                tone="amber"
+                count={guides.length}
+                onAdd={handleAddGuide}
+                onRemove={removeGuide}
+                onClear={() => setGuides([])}
+              />
+
+              <GuideList
+                title="Líneas guía verticales"
+                help="Opcional. Lleva sus tres puntos sobre un margen o una columna: en el resultado quedará como una línea vertical recta."
+                chip="Vertical"
+                removeLabel="Quitar línea guía vertical"
+                addLabel="+ Agregar línea vertical"
+                tone="sky"
+                count={verticalGuides.length}
+                onAdd={handleAddVerticalGuide}
+                onRemove={removeVerticalGuide}
+                onClear={() => setVerticalGuides([])}
+              />
             </div>
 
             <ul className="mt-4 space-y-2 text-xs text-ink/60">
@@ -819,5 +814,84 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         </div>
       )}
     </main>
+  );
+}
+
+const GUIDE_TONES = {
+  amber:
+    "border-amber-200 bg-amber-50 text-amber-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700",
+  sky: "border-sky-200 bg-sky-50 text-sky-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700",
+} as const;
+
+/** Lista de líneas guía de un tipo: agregar, quitar una o quitar todas. */
+function GuideList({
+  title,
+  help,
+  chip,
+  removeLabel,
+  addLabel,
+  tone,
+  count,
+  onAdd,
+  onRemove,
+  onClear,
+}: {
+  title: string;
+  help: string;
+  chip: string;
+  removeLabel: string;
+  addLabel: string;
+  tone: keyof typeof GUIDE_TONES;
+  count: number;
+  onAdd: () => void;
+  onRemove: (index: number) => void;
+  onClear: () => void;
+}) {
+  return (
+    <div className="mt-3 border-t border-line pt-3">
+      <span className="flex items-baseline justify-between gap-3">
+        <span className="text-xs font-semibold text-ink/70">{title}</span>
+        <span className="text-[11px] font-medium text-ink/45">
+          {count === 0 ? "Ninguna" : `${count} de ${MAX_GUIDES}`}
+        </span>
+      </span>
+      <p className="mt-1 text-[11px] leading-relaxed text-ink/45">{help}</p>
+      {count > 0 && (
+        <ul className="mt-2 flex flex-wrap gap-1.5">
+          {Array.from({ length: count }, (_, index) => (
+            <li key={index}>
+              <button
+                type="button"
+                onClick={() => onRemove(index)}
+                aria-label={`${removeLabel} ${index + 1}`}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${GUIDE_TONES[tone]}`}
+              >
+                {chip} {index + 1}
+                <CloseIcon className="h-3 w-3" />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="mt-2 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={count >= MAX_GUIDES}
+          onClick={onAdd}
+          className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal disabled:opacity-50"
+        >
+          {addLabel}
+        </button>
+        {count > 1 && (
+          <button
+            type="button"
+            onClick={onClear}
+            className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
+          >
+            Quitar todas
+          </button>
+        )}
+      </div>
+    </div>
   );
 }

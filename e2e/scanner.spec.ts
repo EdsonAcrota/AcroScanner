@@ -157,7 +157,9 @@ test("usa cuadrícula, bordes curvos, guías opcionales, PDF directo y JPG A4", 
   await expect(page.getByText("Hoja plana")).toBeVisible();
 
   // El usuario agrega las guías que quiera y las quita.
-  const addGuide = page.getByRole("button", { name: /Agregar línea guía/i });
+  const addGuide = page.getByRole("button", {
+    name: /Agregar línea horizontal/i,
+  });
   await addGuide.click();
   await expect(editor.locator("svg path[data-guide]")).toHaveCount(1);
   await expect(page.getByRole("slider", { name: /^Guía 1, / })).toHaveCount(3);
@@ -168,6 +170,9 @@ test("usa cuadrícula, bordes curvos, guías opcionales, PDF directo y JPG A4", 
   await expect(editor.locator("svg path[data-guide]")).toHaveCount(2);
   await expect(page.getByRole("slider", { name: /^Guía / })).toHaveCount(6);
 
+  // El panel es más alto que la pantalla: se vuelve arriba para que la
+  // cabecera fija no tape los puntos.
+  await page.evaluate(() => window.scrollTo(0, 0));
   const middle = page.getByRole("slider", { name: "Guía 1, punto central" });
   const before = Number(await middle.getAttribute("aria-valuenow"));
   const leftBefore = await page
@@ -301,7 +306,7 @@ test("vuelve a ajustar los puntos sin perderlos y mejora la imagen con deshacer"
   });
   await drag(page, topEdge, 0, 25);
   const topValue = await topEdge.getAttribute("aria-valuenow");
-  await page.getByRole("button", { name: /Agregar línea guía/i }).click();
+  await page.getByRole("button", { name: /Agregar línea horizontal/i }).click();
   await expect(editor.locator("svg path[data-guide]")).toHaveCount(1);
 
   await page.getByRole("button", { name: /Enderezar documento/i }).click();
@@ -412,7 +417,7 @@ test("los puntos se pueden llevar al margen fuera de la foto y las guías quedan
 
   // Las guías van encima del marco: el punto izquierdo de la guía se agarra
   // aunque caiga justo sobre el rombo del borde izquierdo.
-  await page.getByRole("button", { name: /Agregar línea guía/i }).click();
+  await page.getByRole("button", { name: /Agregar línea horizontal/i }).click();
   const guideLeft = page.getByRole("slider", {
     name: "Guía 1, punto izquierdo",
   });
@@ -446,4 +451,172 @@ test("los puntos se pueden llevar al margen fuera de la foto y las guías quedan
   await expect(page.getByAltText(/perspectiva corregida/i)).toBeVisible({
     timeout: 90_000,
   });
+});
+
+/** Lleva un punto a una posición de la foto (en píxeles de la imagen original). */
+async function placeOnPhoto(
+  page: Page,
+  slider: Locator,
+  imageX: number,
+  imageY: number,
+  imageWidth: number,
+): Promise<void> {
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const photo = page.getByAltText(/Vista previa del documento capturado/i);
+  const photoBox = await photo.boundingBox();
+  const box = await slider.boundingBox();
+  if (!photoBox || !box) throw new Error("No se ve el punto");
+  const scale = photoBox.width / imageWidth;
+  await drag(
+    page,
+    slider,
+    photoBox.x + imageX * scale - (box.x + box.width / 2),
+    photoBox.y + imageY * scale - (box.y + box.height / 2),
+  );
+}
+
+/**
+ * Mide en el resultado cuánto sube y baja la línea negra horizontal (de una
+ * columna a otra) y cuánto se va de lado la línea negra vertical (de una fila
+ * a otra). 0 es perfectamente recta.
+ */
+async function measureBlackLines(
+  page: Page,
+): Promise<{ rowSpread: number; columnSpread: number; samples: number[] }> {
+  const result = page.getByAltText(/perspectiva corregida/i);
+  await expect(result).toBeVisible({ timeout: 90_000 });
+  return result.evaluate(async (element) => {
+    const image = element as HTMLImageElement;
+    const blob = await (await fetch(image.src)).blob();
+    const bitmap = await createImageBitmap(blob);
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
+    const context = canvas.getContext("2d")!;
+    context.drawImage(bitmap, 0, 0);
+    const { data, width, height } = context.getImageData(
+      0,
+      0,
+      bitmap.width,
+      bitmap.height,
+    );
+    const dark = (x: number, y: number) => {
+      const i = (y * width + x) * 4;
+      return (data[i] + data[i + 1] + data[i + 2]) / 3 < 80;
+    };
+    const centers = (
+      along: number,
+      across: number,
+      isDark: (a: number, b: number) => boolean,
+    ) => {
+      const found: number[] = [];
+      for (let a = Math.round(along * 0.12); a < along * 0.88; a += 3) {
+        const hits: number[] = [];
+        for (let b = Math.round(across * 0.04); b < across * 0.96; b += 1) {
+          if (isDark(a, b)) hits.push(b);
+        }
+        // Se saltan los cruces con la otra línea (muchos píxeles oscuros).
+        if (hits.length === 0 || hits.length > 25) continue;
+        found.push(hits.reduce((sum, value) => sum + value, 0) / hits.length);
+      }
+      return found;
+    };
+    const rows = centers(width, height, (x, y) => dark(x, y));
+    const columns = centers(height, width, (y, x) => dark(x, y));
+    const spread = (values: number[]) =>
+      values.length < 10 ? Infinity : Math.max(...values) - Math.min(...values);
+    return {
+      rowSpread: spread(rows),
+      columnSpread: spread(columns),
+      samples: [rows.length, columns.length],
+    };
+  });
+}
+
+test("las guías horizontales y verticales quedan rectas en el resultado", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const IMAGE_WIDTH = 1200;
+
+  await page.goto("/");
+  await page.getByRole("button", { name: /Escanear documento/i }).click();
+  await page
+    .locator('input[type="file"]')
+    .nth(1)
+    .setInputFiles(
+      path.join(import.meta.dirname, "fixtures", "hoja-curva.png"),
+    );
+  await expect(
+    page.getByRole("heading", { name: "Ajusta las esquinas" }),
+  ).toBeVisible({ timeout: 90_000 });
+  await page.getByLabel("Cuadrícula guía").uncheck();
+
+  // Sin guías la línea negra sigue curvada: la hoja se endereza tal cual.
+  await expect(page.getByText("Hoja plana")).toBeVisible();
+  await page.getByRole("button", { name: /Enderezar documento/i }).click();
+  const plain = await measureBlackLines(page);
+  expect(plain.rowSpread).toBeGreaterThan(40);
+  expect(plain.columnSpread).toBeGreaterThan(15);
+  await page.getByRole("button", { name: /Volver a ajustar/i }).click();
+  await expect(
+    page.getByRole("heading", { name: "Ajusta las esquinas" }),
+  ).toBeVisible();
+
+  // Una guía horizontal sobre el renglón negro (curvo e inclinado)…
+  await page.getByRole("button", { name: /Agregar línea horizontal/i }).click();
+  const editor = page
+    .getByAltText(/Vista previa del documento capturado/i)
+    .locator("..");
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(1);
+  const row: [string, number, number][] = [
+    ["Guía 1, punto izquierdo", 195, 617],
+    ["Guía 1, punto central", 572, 683],
+    ["Guía 1, punto derecho", 993, 617],
+  ];
+  for (const [name, x, y] of row) {
+    await placeOnPhoto(
+      page,
+      page.getByRole("slider", { name }),
+      x,
+      y,
+      IMAGE_WIDTH,
+    );
+  }
+
+  // …y una vertical sobre el margen negro.
+  await page.getByRole("button", { name: /Agregar línea vertical/i }).click();
+  await expect(editor.locator("svg path[data-vguide]")).toHaveCount(1);
+  await expect(
+    page.getByRole("slider", { name: /^Guía vertical 1, / }),
+  ).toHaveCount(3);
+  const column: [string, number, number][] = [
+    ["Guía vertical 1, punto superior", 392, 239],
+    ["Guía vertical 1, punto central", 357, 843],
+    ["Guía vertical 1, punto inferior", 392, 1360],
+  ];
+  for (const [name, x, y] of column) {
+    await placeOnPhoto(
+      page,
+      page.getByRole("slider", { name }),
+      x,
+      y,
+      IMAGE_WIDTH,
+    );
+  }
+  await expect(page.getByText("Se aplanará")).toBeVisible();
+
+  await page.getByRole("button", { name: /Enderezar documento/i }).click();
+  const flattened = await measureBlackLines(page);
+  // Recta: la línea no se mueve más de unos píxeles de punta a punta.
+  expect(flattened.rowSpread).toBeLessThan(5);
+  expect(flattened.columnSpread).toBeLessThan(5);
+
+  // Las guías se quitan igual que se agregan.
+  await page.getByRole("button", { name: /Volver a ajustar/i }).click();
+  await page
+    .getByRole("button", { name: "Quitar línea guía vertical 1" })
+    .click();
+  await expect(editor.locator("svg path[data-vguide]")).toHaveCount(0);
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(1);
 });

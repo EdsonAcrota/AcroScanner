@@ -544,6 +544,7 @@ interface EdgeHandles {
 interface Curvature {
   edges: EdgeHandles;
   guides: GuideLine[];
+  verticalGuides?: GuideLine[];
 }
 
 interface CurveLines {
@@ -552,6 +553,7 @@ interface CurveLines {
   bottom: GuideLine;
   left: GuideLine;
   guides: GuideLine[];
+  verticalGuides: GuideLine[];
 }
 
 const STRAIGHT_TOLERANCE = 0.002;
@@ -576,18 +578,17 @@ function curveLines(quad: Quad, curvature: Curvature): CurveLines {
     bottom: { left: bottomLeft, middle: edges.bottom, right: bottomRight },
     left: { left: topLeft, middle: edges.left, right: bottomLeft },
     guides: curvature.guides,
+    verticalGuides: curvature.verticalGuides ?? [],
   };
 }
 
+/** Bordes rectos y sin guías: hoja plana (una guía, aunque sea recta, se respeta). */
 function linesAreFlat(lines: CurveLines | null): boolean {
   if (!lines) return true;
-  return [
-    lines.top,
-    lines.right,
-    lines.bottom,
-    lines.left,
-    ...lines.guides,
-  ].every((line) => guideSag(line) < STRAIGHT_TOLERANCE);
+  if (lines.guides.length > 0 || lines.verticalGuides.length > 0) return false;
+  return [lines.top, lines.right, lines.bottom, lines.left].every(
+    (line) => guideSag(line) < STRAIGHT_TOLERANCE,
+  );
 }
 
 function sampleGuide(line: GuideLine, samples: number): Point[] {
@@ -616,42 +617,256 @@ function applyHomography(matrix: ArrayLike<number>, point: Point): Point {
   };
 }
 
-function columnProfile(
-  points: Point[],
-  width: number,
-): { base: Float32Array; shift: Float32Array } {
-  const base = new Float32Array(width);
-  const shift = new Float32Array(width);
-  if (points.length < 2 || width < 1) return { base, shift };
+/**
+ * Curva muestreada como función: `ys[i]` es el valor en `xs[i]`. Una curva
+ * horizontal se guarda como y = f(x); una vertical, como x = g(y) (con los
+ * ejes intercambiados).
+ */
+interface CurveFunction {
+  xs: Float64Array;
+  ys: Float64Array;
+}
 
-  const first = points[0];
-  const last = points[points.length - 1];
-  const span = last.x - first.x;
-  const chordAt = (x: number): number =>
-    Math.abs(span) < 1e-6
-      ? (first.y + last.y) / 2
-      : first.y + ((x - first.x) / span) * (last.y - first.y);
-
-  const samples = points
-    .map((point) => ({ x: point.x, d: point.y - chordAt(point.x) }))
-    .sort((a, b) => a.x - b.x);
-
-  let cursor = 0;
-  for (let x = 0; x < width; x += 1) {
-    base[x] = chordAt(x);
-    if (x <= samples[0].x || x >= samples[samples.length - 1].x) {
-      shift[x] = 0;
-      continue;
-    }
-    while (cursor < samples.length - 2 && samples[cursor + 1].x < x) {
-      cursor += 1;
-    }
-    const a = samples[cursor];
-    const b = samples[cursor + 1];
-    const t = b.x - a.x < 1e-6 ? 0 : (x - a.x) / (b.x - a.x);
-    shift[x] = a.d + (b.d - a.d) * t;
+/** Ordena las muestras por x. Fuera de su tramo la curva sigue recta. */
+function curveFunction(points: Point[]): CurveFunction {
+  const sorted = [...points].sort((a, b) => a.x - b.x);
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (const point of sorted) {
+    if (xs.length > 0 && point.x - xs[xs.length - 1] < 1e-9) continue;
+    xs.push(point.x);
+    ys.push(point.y);
   }
-  return { base, shift };
+  if (xs.length === 1) {
+    xs.push(xs[0] + 1);
+    ys.push(ys[0]);
+  }
+  return { xs: Float64Array.from(xs), ys: Float64Array.from(ys) };
+}
+
+/** Valor de la curva en `x`, interpolando entre muestras. */
+function evalCurve(curve: CurveFunction, x: number): number {
+  const { xs, ys } = curve;
+  const n = xs.length;
+  if (n === 0) return 0;
+  let a: number;
+  if (x <= xs[0]) a = 0;
+  else if (x >= xs[n - 1]) a = n - 2;
+  else {
+    let lo = 0;
+    let hi = n - 1;
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1;
+      if (xs[mid] <= x) lo = mid;
+      else hi = mid;
+    }
+    a = lo;
+  }
+  const dx = xs[a + 1] - xs[a];
+  const t = Math.abs(dx) < 1e-12 ? 0 : (x - xs[a]) / dx;
+  return ys[a] + (ys[a + 1] - ys[a]) * t;
+}
+
+/** Media de la curva: la fila (o columna) del resultado donde quedará recta. */
+function curveMean(points: Point[]): number {
+  let sum = 0;
+  for (const point of points) sum += point.y;
+  return points.length === 0 ? 0 : sum / points.length;
+}
+
+const swapAxes = (point: Point): Point => ({ x: point.y, y: point.x });
+
+/** Cruce de una curva horizontal y = f(x) con una vertical x = g(y). */
+function crossing(
+  horizontal: CurveFunction,
+  vertical: CurveFunction,
+  start: number,
+): Point {
+  let x = start;
+  for (let step = 0; step < 60; step += 1) {
+    const next = evalCurve(vertical, evalCurve(horizontal, x));
+    if (Math.abs(next - x) < 1e-7) {
+      x = next;
+      break;
+    }
+    x = next;
+  }
+  return { x, y: evalCurve(horizontal, x) };
+}
+
+/**
+ * Rejilla de aplanado en el espacio enderezado por las esquinas (0…width-1 ×
+ * 0…height-1). Las curvas horizontales son el borde superior, las guías
+ * horizontales y el borde inferior; cada una tiene su fila de destino en
+ * `rows`. Las verticales son el borde izquierdo, las guías verticales y el
+ * borde derecho, con su columna de destino en `cols`. `nodes[k][j]` es el
+ * cruce de la horizontal k con la vertical j.
+ */
+interface FlattenGrid {
+  width: number;
+  height: number;
+  rows: number[];
+  cols: number[];
+  horizontal: CurveFunction[];
+  vertical: CurveFunction[];
+  nodes: Point[][];
+}
+
+interface FlattenCurves {
+  top: Point[];
+  bottom: Point[];
+  left: Point[];
+  right: Point[];
+  guides: Point[][];
+  verticalGuides: Point[][];
+}
+
+/**
+ * Elige el destino de cada guía (su altura media, o su posición media en las
+ * verticales), las ordena y descarta las que quedan fuera de la hoja o casi
+ * encima de otra, porque no se pueden enderezar las dos a la vez.
+ */
+function placeGuides(
+  guides: Point[][],
+  size: number,
+  minGap: number,
+): { target: number; points: Point[] }[] {
+  const placed = guides
+    .filter((points) => points.length >= 2)
+    // Fila (o columna) entera: la guía cae justo sobre una fila de píxeles.
+    .map((points) => ({ target: Math.round(curveMean(points)), points }))
+    .sort((a, b) => a.target - b.target);
+  const kept: { target: number; points: Point[] }[] = [];
+  let previous = 0;
+  for (const guide of placed) {
+    if (guide.target - previous < minGap) continue;
+    if (size - 1 - guide.target < minGap) continue;
+    kept.push(guide);
+    previous = guide.target;
+  }
+  return kept;
+}
+
+/** Arma la rejilla con las curvas ya llevadas al espacio enderezado. */
+function buildFlattenGrid(
+  curves: FlattenCurves,
+  width: number,
+  height: number,
+): FlattenGrid {
+  const rowGap = Math.max(2, height * 0.01);
+  const colGap = Math.max(2, width * 0.01);
+  const horizontalGuides = placeGuides(curves.guides, height, rowGap);
+  const verticalGuides = placeGuides(
+    curves.verticalGuides.map((points) => points.map(swapAxes)),
+    width,
+    colGap,
+  );
+
+  const rows = [0, ...horizontalGuides.map((g) => g.target), height - 1];
+  const cols = [0, ...verticalGuides.map((g) => g.target), width - 1];
+  const horizontal = [
+    curves.top,
+    ...horizontalGuides.map((g) => g.points),
+    curves.bottom,
+  ].map(curveFunction);
+  const vertical = [
+    curves.left.map(swapAxes),
+    ...verticalGuides.map((g) => g.points),
+    curves.right.map(swapAxes),
+  ].map(curveFunction);
+
+  const nodes = horizontal.map((h, k) =>
+    vertical.map((v) => crossing(h, v, evalCurve(v, rows[k]))),
+  );
+  return { width, height, rows, cols, horizontal, vertical, nodes };
+}
+
+/** Celda y posición dentro de ella (0…1) de cada píxel a lo largo de un eje. */
+function cellsAlong(
+  stops: number[],
+  size: number,
+): { cell: Int32Array; at: Float64Array } {
+  const cell = new Int32Array(size);
+  const at = new Float64Array(size);
+  let index = 0;
+  for (let p = 0; p < size; p += 1) {
+    while (index < stops.length - 2 && p > stops[index + 1]) index += 1;
+    const span = stops[index + 1] - stops[index];
+    cell[p] = index;
+    at[p] =
+      span < 1e-9 ? 0 : Math.min(1, Math.max(0, (p - stops[index]) / span));
+  }
+  return { cell, at };
+}
+
+interface Flattener {
+  /** Punto del espacio enderezado que va al píxel (u, v) del resultado. */
+  map(u: number, v: number, out: Point): Point;
+}
+
+/**
+ * Prepara el mapa de aplanado. Cada celda de la rejilla se rellena con un
+ * parche de Coons: reproduce exactamente sus cuatro lados, así que cada guía
+ * horizontal acaba en su fila y cada guía vertical en su columna, rectas.
+ */
+function createFlattener(grid: FlattenGrid): Flattener {
+  const { width, height, rows, cols, horizontal, vertical, nodes } = grid;
+  const across = cellsAlong(cols, width);
+  const down = cellsAlong(rows, height);
+
+  // Punto de cada curva horizontal en cada columna, y de cada vertical en cada fila.
+  const hx = horizontal.map(() => new Float64Array(width));
+  const hy = horizontal.map(() => new Float64Array(width));
+  for (let k = 0; k < horizontal.length; k += 1) {
+    for (let u = 0; u < width; u += 1) {
+      const j = across.cell[u];
+      const s = across.at[u];
+      const x = nodes[k][j].x + (nodes[k][j + 1].x - nodes[k][j].x) * s;
+      hx[k][u] = x;
+      hy[k][u] = evalCurve(horizontal[k], x);
+    }
+  }
+  const vx = vertical.map(() => new Float64Array(height));
+  const vy = vertical.map(() => new Float64Array(height));
+  for (let j = 0; j < vertical.length; j += 1) {
+    for (let v = 0; v < height; v += 1) {
+      const k = down.cell[v];
+      const t = down.at[v];
+      const y = nodes[k][j].y + (nodes[k + 1][j].y - nodes[k][j].y) * t;
+      vy[j][v] = y;
+      vx[j][v] = evalCurve(vertical[j], y);
+    }
+  }
+
+  return {
+    map(u: number, v: number, out: Point): Point {
+      const j = across.cell[u];
+      const s = across.at[u];
+      const k = down.cell[v];
+      const t = down.at[v];
+      const a = nodes[k][j];
+      const b = nodes[k][j + 1];
+      const c = nodes[k + 1][j];
+      const d = nodes[k + 1][j + 1];
+      const w00 = (1 - s) * (1 - t);
+      const w10 = s * (1 - t);
+      const w01 = (1 - s) * t;
+      const w11 = s * t;
+      out.x =
+        (1 - t) * hx[k][u] +
+        t * hx[k + 1][u] +
+        (1 - s) * vx[j][v] +
+        s * vx[j + 1][v] -
+        (w00 * a.x + w10 * b.x + w01 * c.x + w11 * d.x);
+      out.y =
+        (1 - t) * hy[k][u] +
+        t * hy[k + 1][u] +
+        (1 - s) * vy[j][v] +
+        s * vy[j + 1][v] -
+        (w00 * a.y + w10 * b.y + w01 * c.y + w11 * d.y);
+      return out;
+    },
+  };
 }
 
 function matrixValues(mat: any): number[] {
@@ -662,12 +877,11 @@ function matrixValues(mat: any): number[] {
 
 /**
  * Endereza y aplana a la vez una hoja doblada. Los cuatro lados y las líneas
- * guía se llevan al espacio enderezado con la homografía de las esquinas. Por
- * columna, los lados superior e inferior y las guías dan cuánto se separa cada
- * curva de su cuerda, y ese desplazamiento vertical se interpola entre curvas
- * vecinas; los lados izquierdo y derecho dan un desplazamiento horizontal por
- * fila que se reparte a lo ancho. El mapa final apunta directamente a la foto
- * original, así que el aplanado no pierde resolución.
+ * guía se llevan al espacio enderezado con la homografía de las esquinas y
+ * forman una rejilla: cada guía horizontal va a una fila del resultado y cada
+ * guía vertical a una columna, rectas, igual que los bordes van al contorno.
+ * Entre ellas se interpola con parches de Coons. El mapa final apunta
+ * directamente a la foto original, así que el aplanado no pierde resolución.
  */
 function warpQuadWithCurvature(
   cv: CV,
@@ -689,23 +903,26 @@ function warpQuadWithCurvature(
     sampleGuide(line, GUIDE_SAMPLES).map((point) =>
       applyHomography(toOutput, point),
     );
-  const swap = (point: Point): Point => ({ x: point.y, y: point.x });
 
-  const horizontal = [lines.top, ...lines.guides, lines.bottom].map((line) =>
-    columnProfile(rectified(line), outWidth),
+  const flattener = createFlattener(
+    buildFlattenGrid(
+      {
+        top: rectified(lines.top),
+        bottom: rectified(lines.bottom),
+        left: rectified(lines.left),
+        right: rectified(lines.right),
+        guides: lines.guides.map(rectified),
+        verticalGuides: lines.verticalGuides.map(rectified),
+      },
+      outWidth,
+      outHeight,
+    ),
   );
-  const left = columnProfile(rectified(lines.left).map(swap), outHeight).shift;
-  const right = columnProfile(
-    rectified(lines.right).map(swap),
-    outHeight,
-  ).shift;
-  const minGap = Math.max(4, outHeight * 0.02);
-  const lastColumn = Math.max(1, outWidth - 1);
 
   const output = new cv.Mat(outHeight, outWidth, src.type());
   const border = new cv.Scalar(255, 255, 255, 255);
   const tileWidth = 512;
-  const anchors = horizontal.map(() => ({ base: 0, shift: 0 }));
+  const point: Point = { x: 0, y: 0 };
 
   try {
     for (let start = 0; start < outWidth; start += tileWidth) {
@@ -715,53 +932,17 @@ function warpQuadWithCurvature(
       const mapXData = mapX.data32F;
       const mapYData = mapY.data32F;
 
-      for (let i = 0; i < currentWidth; i += 1) {
-        const x = start + i;
-        for (let k = 0; k < horizontal.length; k += 1) {
-          anchors[k].base = horizontal[k].base[x];
-          anchors[k].shift = horizontal[k].shift[x];
-        }
-        anchors.sort((a, b) => a.base - b.base);
-        const s = Math.min(1, x / lastColumn);
-        const first = anchors[0];
-        const last = anchors[anchors.length - 1];
-        let segment = 1;
-
-        for (let y = 0; y < outHeight; y += 1) {
-          let rectifiedY: number;
-          if (y <= first.base) {
-            rectifiedY = y + first.shift;
-          } else if (y >= last.base) {
-            rectifiedY = y + last.shift;
-          } else {
-            while (segment < anchors.length - 1 && anchors[segment].base < y) {
-              segment += 1;
-            }
-            const above = anchors[segment - 1];
-            const below = anchors[segment];
-            const gap = below.base - above.base;
-            rectifiedY =
-              gap < minGap
-                ? y + (above.shift + below.shift) / 2
-                : y +
-                  above.shift +
-                  ((below.shift - above.shift) * (y - above.base)) / gap;
-          }
-          const rectifiedX = x + left[y] * (1 - s) + right[y] * s;
-
-          const w =
-            toSource[6] * rectifiedX + toSource[7] * rectifiedY + toSource[8];
+      for (let y = 0; y < outHeight; y += 1) {
+        for (let i = 0; i < currentWidth; i += 1) {
+          flattener.map(start + i, y, point);
+          const w = toSource[6] * point.x + toSource[7] * point.y + toSource[8];
           const safe = Math.abs(w) < 1e-12 ? 1e-12 : w;
           const index = y * currentWidth + i;
           mapXData[index] =
-            (toSource[0] * rectifiedX +
-              toSource[1] * rectifiedY +
-              toSource[2]) /
+            (toSource[0] * point.x + toSource[1] * point.y + toSource[2]) /
             safe;
           mapYData[index] =
-            (toSource[3] * rectifiedX +
-              toSource[4] * rectifiedY +
-              toSource[5]) /
+            (toSource[3] * point.x + toSource[4] * point.y + toSource[5]) /
             safe;
         }
       }
@@ -1021,6 +1202,7 @@ async function handleWarp(request: {
           left: scalePoint(request.curvature.edges.left),
         },
         guides: request.curvature.guides.map(scaleLine),
+        verticalGuides: (request.curvature.verticalGuides ?? []).map(scaleLine),
       })
     : null;
 
