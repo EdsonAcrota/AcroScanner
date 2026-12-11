@@ -3,6 +3,7 @@ import type {
   ColorMode,
   FilterId,
   FilterParams,
+  Rgb,
   WorkerRequest,
   WorkerResponse,
 } from "../vision/types";
@@ -26,6 +27,9 @@ const MAX_FILTER_PREVIEW_SIDE = 1400;
 const MAX_DETECT_SIDE = 640;
 
 let cvPromise: Promise<{ cv: CV }> | null = null;
+// La app le dice al worker dónde está OpenCV (cambia si se publica en una
+// subcarpeta, por ejemplo GitHub Pages).
+let opencvUrl = "/vendor/opencv.js";
 let sourceMat: any = null;
 let previewMat: any = null;
 let warpedMat: any = null;
@@ -83,6 +87,69 @@ function sharpen(cv: CV, src: any, amount: number): any {
   return dst;
 }
 
+function clampByte(value: number): number {
+  return value < 0 ? 0 : value > 255 ? 255 : Math.round(value);
+}
+
+/** Copia de `whitenColor` en src/vision/enhance.ts (probada allí). */
+function whitenColor(
+  data: Uint8Array,
+  channels: number,
+  color: Rgb,
+  tolerance: number,
+): void {
+  const gainR = Math.min(255 / Math.max(color.r, 1), 4);
+  const gainG = Math.min(255 / Math.max(color.g, 1), 4);
+  const gainB = Math.min(255 / Math.max(color.b, 1), 4);
+  const tol = Math.max(1, tolerance);
+  const tolSq = tol * tol;
+  const outerSq = 4 * tolSq;
+
+  for (let i = 0; i + 2 < data.length; i += channels) {
+    const r = data[i];
+    const g = data[i + 1];
+    const b = data[i + 2];
+    const dr = r - color.r;
+    const dg = g - color.g;
+    const db = b - color.b;
+    const distSq = dr * dr + dg * dg + db * db;
+
+    if (distSq <= tolSq) {
+      data[i] = 255;
+      data[i + 1] = 255;
+      data[i + 2] = 255;
+      continue;
+    }
+
+    let nr = r * gainR;
+    let ng = g * gainG;
+    let nb = b * gainB;
+    if (distSq < outerSq) {
+      const t = (Math.sqrt(distSq) - tol) / tol;
+      nr = 255 + (nr - 255) * t;
+      ng = 255 + (ng - 255) * t;
+      nb = 255 + (nb - 255) * t;
+    }
+    data[i] = clampByte(nr);
+    data[i + 1] = clampByte(ng);
+    data[i + 2] = clampByte(nb);
+  }
+}
+
+/** Copia de `contrastLut` en src/vision/enhance.ts. */
+function applyContrast(cv: CV, src: any, amount: number): any {
+  const factor = 1 + clamp(amount, -50, 100) / 100;
+  const pivot = 160;
+  const lut = new cv.Mat(1, 256, cv.CV_8UC1);
+  for (let i = 0; i < 256; i += 1) {
+    lut.data[i] = clampByte((i - pivot) * factor + pivot);
+  }
+  const dst = new cv.Mat();
+  cv.LUT(src, lut, dst);
+  lut.delete();
+  return dst;
+}
+
 /** Aplica un preset y devuelve siempre RGBA para poder codificarlo como JPEG. */
 function applyFilter(
   cv: CV,
@@ -92,10 +159,19 @@ function applyFilter(
   params: FilterParams,
 ): any {
   let work = new cv.Mat();
+  cv.cvtColor(src, work, cv.COLOR_RGBA2RGB);
+
+  // Primero el color elegido a blanco, sobre la imagen sin filtrar: así el
+  // color que la persona tocó coincide con el que se corrige.
+  if (params.whiten) {
+    whitenColor(work.data, 3, params.whiten, params.whitenTolerance);
+  }
+
   if (colorMode === "gray") {
-    cv.cvtColor(src, work, cv.COLOR_RGBA2GRAY);
-  } else {
-    cv.cvtColor(src, work, cv.COLOR_RGBA2RGB);
+    const gray = new cv.Mat();
+    cv.cvtColor(work, gray, cv.COLOR_RGB2GRAY);
+    work.delete();
+    work = gray;
   }
 
   if (filter === "photo") {
@@ -126,6 +202,18 @@ function applyFilter(
     work = contrasted;
   }
 
+  if (params.contrast) {
+    const contrasted = applyContrast(cv, work, params.contrast);
+    work.delete();
+    work = contrasted;
+  }
+
+  if (params.sharpness > 0) {
+    const sharpened = sharpen(cv, work, (params.sharpness / 100) * 1.5);
+    work.delete();
+    work = sharpened;
+  }
+
   const output = new cv.Mat();
   if (work.channels() === 1) {
     cv.cvtColor(work, output, cv.COLOR_GRAY2RGBA);
@@ -139,7 +227,7 @@ function applyFilter(
 async function getCv(): Promise<{ cv: CV }> {
   if (!cvPromise) {
     cvPromise = (async () => {
-      importScripts("/vendor/opencv.js");
+      importScripts(opencvUrl);
       const globalCv = (globalThis as { cv?: any }).cv;
       if (!globalCv) throw new Error("OpenCV.js no se cargó");
       if (globalCv.Mat) return { cv: globalCv };
@@ -820,7 +908,12 @@ async function decodeBitmap(blob: Blob): Promise<ImageBitmap> {
   }
 }
 
-async function handleLoad(request: { id: number; blob: Blob }): Promise<void> {
+async function handleLoad(request: {
+  id: number;
+  blob: Blob;
+  opencvUrl: string;
+}): Promise<void> {
+  if (request.opencvUrl) opencvUrl = request.opencvUrl;
   const { cv } = await getCv();
   clearSession();
 

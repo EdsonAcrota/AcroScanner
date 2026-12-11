@@ -268,3 +268,93 @@ test("gira la imagen antes de ajustar las esquinas", async ({ page }) => {
     timeout: 90_000,
   });
 });
+
+test("vuelve a ajustar los puntos sin perderlos y mejora la imagen con deshacer", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: /Escanear documento/i }).click();
+  await page
+    .locator('input[type="file"]')
+    .nth(1)
+    .setInputFiles(path.join(import.meta.dirname, "fixtures", "documento.jpg"));
+  await expect(
+    page.getByRole("heading", { name: "Ajusta las esquinas" }),
+  ).toBeVisible({ timeout: 90_000 });
+
+  const editor = page
+    .getByAltText(/Vista previa del documento capturado/i)
+    .locator("..");
+
+  // Se mueve una esquina, se curva un borde y se agrega una guía.
+  const corner = page.getByRole("slider", {
+    name: "Esquina superior izquierda",
+  });
+  await corner.focus();
+  await corner.press("ArrowRight");
+  await corner.press("ArrowRight");
+  const cornerValue = await corner.getAttribute("aria-valuenow");
+  const topEdge = page.getByRole("slider", {
+    name: "Curvatura del borde superior",
+  });
+  await drag(page, topEdge, 0, 25);
+  const topValue = await topEdge.getAttribute("aria-valuenow");
+  await page.getByRole("button", { name: /Agregar línea guía/i }).click();
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(1);
+
+  await page.getByRole("button", { name: /Enderezar documento/i }).click();
+  await expect(page.getByAltText(/perspectiva corregida/i)).toBeVisible({
+    timeout: 90_000,
+  });
+
+  // Volver: todo sigue donde estaba.
+  await page.getByRole("button", { name: "Volver a ajustar puntos" }).click();
+  await expect(
+    page.getByRole("heading", { name: "Ajusta las esquinas" }),
+  ).toBeVisible();
+  await expect(corner).toHaveAttribute("aria-valuenow", cornerValue ?? "");
+  await expect(topEdge).toHaveAttribute("aria-valuenow", topValue ?? "");
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(1);
+
+  await page.getByRole("button", { name: /Enderezar documento/i }).click();
+  await expect(page.getByAltText(/perspectiva corregida/i)).toBeVisible({
+    timeout: 90_000,
+  });
+
+  // Mejoras: contraste, nitidez y color a blanco, con deshacer.
+  const undo = page.getByRole("button", { name: "Deshacer" });
+  await expect(undo).toBeDisabled();
+  await page.getByRole("button", { name: /^Original/ }).click();
+  const contrast = page.getByRole("slider", { name: "Contraste" });
+  await contrast.fill("60");
+  await page.getByRole("slider", { name: "Nitidez" }).fill("50");
+  await expect(undo).toBeEnabled();
+
+  await page.getByRole("button", { name: "Elegir color" }).click();
+  const preview = page.getByTestId("finish-preview");
+  const box = await preview.boundingBox();
+  if (!box) throw new Error("La vista previa no es visible");
+  // Zona de papel sin texto (abajo a la derecha).
+  await page.mouse.click(box.x + box.width * 0.85, box.y + box.height * 0.8);
+  await expect(page.getByTestId("whiten-swatch")).toBeVisible();
+  await expect(page.getByRole("slider", { name: "Alcance" })).toBeVisible();
+
+  // Deshacer quita el color, luego la nitidez y el contraste.
+  await undo.click();
+  await expect(page.getByTestId("whiten-swatch")).toHaveCount(0);
+  await undo.click();
+  await expect(page.getByRole("slider", { name: "Nitidez" })).toHaveValue("0");
+  await expect(contrast).toHaveValue("60");
+  await undo.click();
+  await expect(contrast).toHaveValue("0");
+
+  // El JPG final sale con las mejoras aplicadas.
+  await contrast.fill("40");
+  const jpgDownload = page.waitForEvent("download", { timeout: 90_000 });
+  await page.getByRole("button", { name: /^Guardar JPG$/i }).click();
+  const jpgPath = test.info().outputPath("mejorado.jpg");
+  await (await jpgDownload).saveAs(jpgPath);
+  expect((await sharp(jpgPath).metadata()).format).toBe("jpeg");
+});
