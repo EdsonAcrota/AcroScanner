@@ -1,0 +1,108 @@
+import type { Quad } from "./geometry";
+
+export const FILTERS = [
+  {
+    id: "original",
+    label: "Original",
+    description: "La imagen tal como se capturó.",
+  },
+  {
+    id: "photo",
+    label: "Foto",
+    description: "Niveles y contraste natural.",
+  },
+  {
+    id: "docs",
+    label: "Documento",
+    description: "Fondo blanco y texto limpio.",
+  },
+  {
+    id: "strong",
+    label: "Nítido",
+    description: "Contraste alto para documentos con letra pequeña.",
+  },
+] as const;
+
+export type FilterId = (typeof FILTERS)[number]["id"];
+
+export const COLOR_MODES = [
+  { id: "color", label: "Color" },
+  { id: "gray", label: "B/N" },
+] as const;
+
+export type ColorMode = (typeof COLOR_MODES)[number]["id"];
+
+export interface FilterParams {
+  blackPoint: number;
+  whitePoint: number;
+}
+
+export const DEFAULT_FILTER_PARAMS: FilterParams = {
+  blackPoint: 6,
+  whitePoint: 248,
+};
+
+export const MAX_SOURCE_SIDE = 4096;
+export const MAX_PREVIEW_SIDE = 1600;
+export const MAX_FILTER_PREVIEW_SIDE = 1400;
+export const MAX_DETECT_SIDE = 640;
+
+export interface LoadedImage {
+  preview: Blob;
+  width: number;
+  height: number;
+  previewWidth: number;
+  previewHeight: number;
+  corners: Quad;
+  confidence: number;
+}
+
+export interface WarpedImage {
+  preview: Blob;
+  width: number;
+  height: number;
+}
+
+export type WorkerRequest =
+  | { id: number; type: "load"; blob: Blob }
+  | { id: number; type: "warp"; corners: Quad; curve: number }
+  | {
+      id: number;
+      type: "filterPreview";
+      filter: FilterId;
+      colorMode: ColorMode;
+      params: FilterParams;
+    }
+  | {
+      id: number;
+      type: "export";
+      filter: FilterId;
+      colorMode: ColorMode;
+      params: FilterParams;
+    }
+  | { id: number; type: "reset" };
+
+export type WorkerResponse =
+  | ({ id: number; ok: true; type: "loaded" } & LoadedImage)
+  | ({ id: number; ok: true; type: "warped" } & WarpedImage)
+  | { id: number; ok: true; type: "filtered"; preview: Blob }
+  | { id: number; ok: true; type: "exported"; blob: Blob }
+  | { id: number; ok: true; type: "reset" }
+  | { id: number; ok: false; error: string };
+
+export type WorkerRequestInput =
+  | { type: "load"; blob: Blob }
+  | { type: "warp"; corners: Quad; curve: number }
+  | {
+      type: "filterPreview";
+      filter: FilterId;
+      colorMode: ColorMode;
+      params: FilterParams;
+    }
+  | {
+      type: "export";
+      filter: FilterId;
+      colorMode: ColorMode;
+      params: FilterParams;
+    }
+  | { type: "reset" };
