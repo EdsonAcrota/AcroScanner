@@ -1,0 +1,620 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeftIcon,
+  CheckIcon,
+  CloseIcon,
+  LoaderIcon,
+  SparklesIcon,
+} from "../../components/icons";
+import {
+  isNativeApp,
+  pickNativeImage,
+  prepareImageBlob,
+  saveBlob,
+  saveJpeg,
+  takeNativePhoto,
+  validateImageFile,
+} from "../../lib/image-file";
+import { OcrPanel } from "../ocr/OcrPanel";
+import { buildSearchablePdf } from "../ocr/searchable-pdf";
+import { saveScan } from "../library/library";
+import { useObjectUrl } from "../../lib/use-object-url";
+import {
+  defaultGuides,
+  guidesAreStraight,
+  refitGuides,
+  type CurveGuides,
+} from "../../vision/curve";
+import {
+  isConvex,
+  quadArea,
+  type Quad,
+} from "../../vision/geometry";
+import {
+  A4_300_DPI,
+  fitBlobToA4,
+  type A4Mode,
+} from "../../vision/paper";
+import {
+  DEFAULT_FILTER_PARAMS,
+  type ColorMode,
+  type FilterId,
+  type FilterParams,
+  type LoadedImage,
+  type WarpedImage,
+} from "../../vision/types";
+import { CaptureStep } from "./CaptureStep";
+import { CornerEditor } from "./CornerEditor";
+import { FilterStep } from "./FilterStep";
+import { useCvWorker } from "./useCvWorker";
+
+type Step = "capture" | "adjust" | "filter";
+
+interface ScannerScreenProps {
+  onExit: () => void;
+}
+
+const STEPS: { id: Step; label: string }[] = [
+  { id: "capture", label: "Captura" },
+  { id: "adjust", label: "Esquinas" },
+  { id: "filter", label: "Acabado" },
+];
+
+const STEP_TITLES: Record<Step, string> = {
+  capture: "Nueva captura",
+  adjust: "Ajusta las esquinas",
+  filter: "Elige el acabado",
+};
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error
+    ? error.message
+    : "Algo salió mal. Inténtalo de nuevo.";
+}
+
+function fileBaseName(file: File | null): string {
+  const raw = file?.name.replace(/\.[^.]+$/, "") ?? "documento";
+  const clean = raw
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return clean || "documento";
+}
+
+export function ScannerScreen({ onExit }: ScannerScreenProps) {
+  const { load, warp, filterPreview, exportJpeg, reset } = useCvWorker();
+  const native = isNativeApp();
+
+  const [step, setStep] = useState<Step>("capture");
+  const [image, setImage] = useState<LoadedImage | null>(null);
+  const [quad, setQuad] = useState<Quad | null>(null);
+  const [guides, setGuides] = useState<CurveGuides | null>(null);
+  const [showGrid, setShowGrid] = useState(true);
+  const [warped, setWarped] = useState<WarpedImage | null>(null);
+  const [filter, setFilter] = useState<FilterId>("docs");
+  const [colorMode, setColorMode] = useState<ColorMode>("color");
+  const [params, setParams] = useState<FilterParams>(DEFAULT_FILTER_PARAMS);
+  const [a4, setA4] = useState(false);
+  const [a4Mode, setA4Mode] = useState<A4Mode>("fit");
+  const [filteredPreview, setFilteredPreview] = useState<Blob | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [exporting, setExporting] = useState<"jpg" | "pdf" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [baseName, setBaseName] = useState("documento");
+
+  const previewUrl = useObjectUrl(image?.preview ?? null);
+  const warpedUrl = useObjectUrl(warped?.preview ?? null);
+  const filteredUrl = useObjectUrl(filteredPreview);
+
+  const cornersValid = useMemo(() => {
+    if (!image || !quad) return false;
+    return (
+      isConvex(quad) &&
+      quadArea(quad) > image.previewWidth * image.previewHeight * 0.02
+    );
+  }, [image, quad]);
+
+  const openBlob = useCallback(
+    async (blob: Blob) => {
+      setBusy("Preparando imagen…");
+      setError(null);
+      try {
+        const prepared = await prepareImageBlob(blob);
+        const loaded = await load(prepared);
+        setImage(loaded);
+        setQuad(loaded.corners);
+        setGuides(defaultGuides(loaded.corners));
+        setShowGrid(true);
+        setA4(false);
+        setA4Mode("fit");
+        setWarped(null);
+        setFilteredPreview(null);
+        setStep("adjust");
+      } catch (cause) {
+        setError(errorMessage(cause));
+      } finally {
+        setBusy(null);
+      }
+    },
+    [load],
+  );
+
+  const handleFile = useCallback(
+    (file: File) => {
+      const problem = validateImageFile(file);
+      if (problem) {
+        setError(problem);
+        return;
+      }
+      setBaseName(fileBaseName(file));
+      void openBlob(file);
+    },
+    [openBlob],
+  );
+
+  const handleNativeCamera = useCallback(async () => {
+    setError(null);
+    setBusy("Abriendo cámara…");
+    try {
+      const photo = await takeNativePhoto();
+      if (!photo) return;
+      setBaseName("documento");
+      await openBlob(photo);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy((current) => (current === "Abriendo cámara…" ? null : current));
+    }
+  }, [openBlob]);
+
+  const handleNativeGallery = useCallback(async () => {
+    setError(null);
+    setBusy("Abriendo galería…");
+    try {
+      const photo = await pickNativeImage();
+      if (!photo) return;
+      setBaseName("documento");
+      await openBlob(photo);
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy((current) => (current === "Abriendo galería…" ? null : current));
+    }
+  }, [openBlob]);
+
+  const handleWarp = useCallback(async () => {
+    if (!quad || !cornersValid) return;
+    setBusy("Corrigiendo la perspectiva…");
+    setError(null);
+    try {
+      const result = await warp(
+        quad,
+        guides && !guidesAreStraight(guides) ? guides : null,
+      );
+      setWarped(result);
+      setFilteredPreview(null);
+      setStep("filter");
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setBusy(null);
+    }
+  }, [quad, cornersValid, guides, warp]);
+
+  const handleAdjust = useCallback(() => {
+    if (!image) return;
+    setQuad(image.corners);
+    setGuides(defaultGuides(image.corners));
+    setStep("adjust");
+  }, [image]);
+
+  const handleQuadChange = useCallback(
+    (next: Quad) => {
+      if (quad) {
+        setGuides((current) => (current ? refitGuides(current, quad, next) : current));
+      }
+      setQuad(next);
+    },
+    [quad],
+  );
+
+  const resetGuides = useCallback(() => {
+    if (quad) setGuides(defaultGuides(quad));
+  }, [quad]);
+
+  const flatPage = guidesAreStraight(guides);
+
+  const handleRestart = useCallback(() => {
+    setStep("capture");
+    setImage(null);
+    setQuad(null);
+    setGuides(null);
+    setShowGrid(true);
+    setWarped(null);
+    setFilteredPreview(null);
+    setFilter("docs");
+    setColorMode("color");
+    setParams(DEFAULT_FILTER_PARAMS);
+    setA4(false);
+    setA4Mode("fit");
+    setError(null);
+    void reset().catch(() => undefined);
+  }, [reset]);
+
+  /**
+   * Imagen final para cualquier exportación. Si A4 está activo se compone
+   * sobre un lienzo 2480 × 3508 sin estirar la foto.
+   */
+  const renderFinalImage = useCallback(async () => {
+    if (!warped) throw new Error("Todavía no hay una imagen enderezada");
+    const filtered = await exportJpeg(filter, colorMode, params);
+    const blob = a4 ? await fitBlobToA4(filtered, a4Mode) : filtered;
+    return {
+      blob,
+      width: a4 ? A4_300_DPI.width : warped.width,
+      height: a4 ? A4_300_DPI.height : warped.height,
+    };
+  }, [warped, exportJpeg, filter, colorMode, params, a4, a4Mode]);
+
+  const handleSave = useCallback(async () => {
+    if (!warped) return;
+    setExporting("jpg");
+    setError(null);
+    try {
+      const image = await renderFinalImage();
+      const outcome = await saveJpeg(
+        image.blob,
+        `${baseName}-acroscanner.jpg`,
+      );
+      setToast(
+        outcome === "downloaded"
+          ? "JPG descargado"
+          : "JPG listo para guardar o compartir",
+      );
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setExporting(null);
+    }
+  }, [warped, renderFinalImage, baseName]);
+
+  const handleSavePdf = useCallback(async () => {
+    if (!warped) return;
+    setExporting("pdf");
+    setError(null);
+    try {
+      const image = await renderFinalImage();
+      const blob = await buildSearchablePdf(
+        image,
+        null,
+        `${baseName} · AcroScanner`,
+      );
+      const outcome = await saveBlob(blob, `${baseName}-acroscanner.pdf`);
+      setToast(
+        outcome === "downloaded"
+          ? "PDF descargado"
+          : "PDF listo para guardar o compartir",
+      );
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setExporting(null);
+    }
+  }, [warped, renderFinalImage, baseName]);
+
+  useEffect(() => {
+    if (step !== "filter" || !warped) return;
+
+    let cancelled = false;
+    setRefreshing(true);
+    const timer = window.setTimeout(() => {
+      filterPreview(filter, colorMode, params)
+        .then((blob) => {
+          if (!cancelled) setFilteredPreview(blob);
+        })
+        .catch((cause: unknown) => {
+          if (!cancelled) setError(errorMessage(cause));
+        })
+        .finally(() => {
+          if (!cancelled) setRefreshing(false);
+        });
+    }, 120);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [step, warped, filter, colorMode, params, filterPreview]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 4200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const stepIndex = STEPS.findIndex((item) => item.id === step);
+  const displayUrl =
+    step === "filter" ? (filteredUrl ?? warpedUrl) : null;
+
+  return (
+    <main className="mx-auto w-full max-w-5xl px-4 pb-16 pt-6 sm:px-8 sm:pt-8">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-ink/45">
+            Escáner
+          </p>
+          <h1 className="mt-1 text-2xl font-semibold tracking-tight sm:text-3xl">
+            {STEP_TITLES[step]}
+          </h1>
+        </div>
+        <button
+          type="button"
+          onClick={onExit}
+          aria-label="Volver al inicio"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-white/70 px-3 py-2 text-xs font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal"
+        >
+          <ArrowLeftIcon className="h-4 w-4" />
+          Inicio
+        </button>
+      </div>
+
+      <ol className="mt-5 flex items-center gap-2" aria-label="Pasos del escaneo">
+        {STEPS.map((item, index) => {
+          const done = index < stepIndex;
+          const active = index === stepIndex;
+          return (
+            <li key={item.id} className="flex flex-1 items-center gap-2">
+              <span
+                className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${
+                  active
+                    ? "bg-teal text-white"
+                    : done
+                      ? "bg-mint text-teal"
+                      : "bg-line/70 text-ink/40"
+                }`}
+              >
+                {done ? <CheckIcon className="h-3.5 w-3.5" /> : index + 1}
+              </span>
+              <span
+                className={`text-xs font-medium ${
+                  active ? "text-ink" : "text-ink/40"
+                }`}
+              >
+                {item.label}
+              </span>
+              {index < STEPS.length - 1 && (
+                <span
+                  className={`h-px flex-1 ${done ? "bg-teal/40" : "bg-line"}`}
+                  aria-hidden="true"
+                />
+              )}
+            </li>
+          );
+        })}
+      </ol>
+
+      {error && (
+        <div
+          role="alert"
+          className="mt-4 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-700"
+        >
+          <p>{error}</p>
+          <button
+            type="button"
+            onClick={() => setError(null)}
+            aria-label="Cerrar aviso"
+            className="shrink-0 rounded-md p-1 transition hover:bg-red-100"
+          >
+            <CloseIcon className="h-4 w-4" />
+          </button>
+        </div>
+      )}
+
+      {step === "capture" && (
+        <CaptureStep
+          native={native}
+          busy={busy !== null}
+          onFile={handleFile}
+          onNativeCamera={() => void handleNativeCamera()}
+          onNativeGallery={() => void handleNativeGallery()}
+        />
+      )}
+
+      {step === "adjust" && image && previewUrl && quad && guides && (
+        <section className="mt-6 grid gap-4 lg:grid-cols-[1.25fr_0.75fr]">
+          <CornerEditor
+            src={previewUrl}
+            width={image.previewWidth}
+            height={image.previewHeight}
+            quad={quad}
+            guides={guides}
+            showGrid={showGrid}
+            onChange={handleQuadChange}
+            onGuides={setGuides}
+          />
+
+          <div className="flex flex-col rounded-3xl border border-line bg-white/75 p-4 sm:p-5">
+            <div>
+              <h2 className="text-sm font-semibold">Cuatro esquinas</h2>
+              <p className="mt-1 text-xs leading-relaxed text-ink/55">
+                Mueve los puntos hasta que el marco abrace solo el papel.
+                Corregiremos la inclinación al continuar.
+              </p>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-line bg-paper/60 p-3">
+              <label className="flex items-center justify-between gap-3">
+                <span className="text-xs font-semibold text-ink/70">
+                  Cuadrícula guía
+                </span>
+                <input
+                  type="checkbox"
+                  checked={showGrid}
+                  onChange={(event) => setShowGrid(event.target.checked)}
+                  className="h-4 w-4 accent-teal"
+                />
+              </label>
+              <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
+                Dos líneas verticales y dos horizontales para alinear el texto.
+              </p>
+
+              <div className="mt-3 border-t border-line pt-3">
+                <span className="flex items-baseline justify-between gap-3">
+                  <span className="text-xs font-semibold text-ink/70">
+                    Guías de curvatura
+                  </span>
+                  <span className="text-[11px] font-medium text-ink/45">
+                    {flatPage ? "Hoja plana" : "Se aplanará"}
+                  </span>
+                </span>
+                <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
+                  Dos líneas a 1/3 y 2/3 de la hoja, con tres puntos cada una.
+                  Si el papel está doblado, arrastra los puntos sobre un
+                  renglón de texto para aplanarlo.
+                </p>
+                {!flatPage && (
+                  <button
+                    type="button"
+                    onClick={resetGuides}
+                    className="mt-2 rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
+                  >
+                    Restablecer guías
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <ul className="mt-4 space-y-2 text-xs text-ink/60">
+              <li className="flex items-center justify-between gap-3 rounded-lg bg-paper/70 px-3 py-2">
+                <span>Resolución original</span>
+                <span className="font-semibold text-ink/80">
+                  {image.width} × {image.height}
+                </span>
+              </li>
+              <li className="flex items-center justify-between gap-3 rounded-lg bg-paper/70 px-3 py-2">
+                <span>Detección</span>
+                <span className="font-semibold text-ink/80">
+                  {image.confidence >= 0.8
+                    ? "Automática"
+                    : image.confidence >= 0.4
+                      ? "Aproximada"
+                      : "Manual"}
+                </span>
+              </li>
+            </ul>
+
+            {!cornersValid && (
+              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-700">
+                El marco se cruza o es demasiado pequeño. Ajusta las esquinas
+                para continuar.
+              </p>
+            )}
+
+            <div className="mt-3 flex items-start gap-2 rounded-xl bg-mint/50 px-3 py-2.5 text-xs leading-relaxed text-teal">
+              <SparklesIcon className="mt-0.5 h-4 w-4 shrink-0" />
+              {image.confidence >= 0.8
+                ? "Detectamos el documento automáticamente."
+                : "Ajusta manualmente las esquinas para un mejor resultado."}
+            </div>
+
+            <div className="mt-auto space-y-2 pt-5">
+              <button
+                type="button"
+                disabled={!cornersValid || busy !== null}
+                onClick={() => void handleWarp()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal px-4 py-3 text-sm font-semibold text-white shadow-[0_18px_35px_-24px_rgba(15,118,110,1)] transition hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {busy ? (
+                  <LoaderIcon className="h-4 w-4 animate-spin" />
+                ) : (
+                  <CheckIcon className="h-4 w-4" />
+                )}
+                Enderezar documento
+              </button>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={handleRestart}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-white px-3 py-2.5 text-xs font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
+              >
+                <ArrowLeftIcon className="h-3.5 w-3.5" />
+                Elegir otra imagen
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {step === "filter" && warped && (
+        <>
+          <FilterStep
+            previewUrl={displayUrl}
+            width={warped.width}
+            height={warped.height}
+            filter={filter}
+            colorMode={colorMode}
+            params={params}
+            a4={a4}
+            a4Mode={a4Mode}
+            refreshing={refreshing}
+            exporting={exporting}
+            onFilter={setFilter}
+            onColorMode={setColorMode}
+            onParams={setParams}
+            onA4={setA4}
+            onA4Mode={setA4Mode}
+            onSaveJpg={() => void handleSave()}
+            onSavePdf={() => void handleSavePdf()}
+            onAdjust={handleAdjust}
+            onRestart={handleRestart}
+          />
+          <OcrPanel
+            key={`${filter}-${colorMode}-${params.blackPoint}-${params.whitePoint}-${a4}-${a4Mode}`}
+            baseName={baseName}
+            onToast={setToast}
+            onSaveToLibrary={async (ocr) => {
+              const image = await renderFinalImage();
+              await saveScan({
+                title: baseName,
+                image: image.blob,
+                width: image.width,
+                height: image.height,
+                ocrText: ocr?.text ?? "",
+                ocrWords: ocr?.words,
+              });
+              setToast("Documento guardado en la biblioteca");
+            }}
+            getFinalImage={renderFinalImage}
+          />
+        </>
+      )}
+
+      {busy && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-paper/80 px-6 backdrop-blur-sm"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-white px-8 py-7 shadow-xl">
+            <LoaderIcon className="h-7 w-7 animate-spin text-teal" />
+            <p className="text-sm font-medium text-ink/70">{busy}</p>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div
+          role="status"
+          className="fixed inset-x-4 bottom-5 z-50 mx-auto flex max-w-sm items-center gap-2.5 rounded-xl bg-ink px-4 py-3 text-sm font-medium text-white shadow-xl sm:inset-x-auto sm:right-6"
+        >
+          <CheckIcon className="h-4 w-4 text-emerald-300" />
+          {toast}
+        </div>
+      )}
+    </main>
+  );
+}

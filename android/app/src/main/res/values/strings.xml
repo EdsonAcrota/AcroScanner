@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">AcroScanner</string>
+    <string name="title_activity_main">AcroScanner</string>
+    <string name="package_name">com.acroscanner.app</string>
+    <string name="custom_url_scheme">com.acroscanner.app</string>
+</resources>

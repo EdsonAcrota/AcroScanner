@@ -1,0 +1,15 @@
+services:
+  acroscanner-sync:
+    build: .
+    container_name: acroscanner-sync
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    environment:
+      ACROSCANNER_TOKEN: ${ACROSCANNER_TOKEN:-cambia-este-token}
+      ACROSCANNER_DB: /data/acroscanner.sqlite
+    volumes:
+      - acroscanner-data:/data
+
+volumes:
+  acroscanner-data:
