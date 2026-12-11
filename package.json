@@ -33,7 +33,6 @@
     "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
-    "@capacitor/assets": "^4.0.0",
     "@capacitor/cli": "^9.1.1",
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.65.2",

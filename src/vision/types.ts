@@ -70,8 +70,6 @@ export const DEFAULT_FINISH_PARAMS: FinishParams = {
 export const BLUE_ONLY_SATURATION = 1.5;
 
 export interface FilterParams {
-  blackPoint: number;
-  whitePoint: number;
   /** Contraste extra, de −50 (más suave) a 100 (más fuerte). 0 = sin cambio. */
   contrast: number;
   /** Nitidez extra, de 0 a 100. 0 = sin cambio. */
@@ -85,8 +83,6 @@ export interface FilterParams {
 }
 
 export const DEFAULT_FILTER_PARAMS: FilterParams = {
-  blackPoint: 6,
-  whitePoint: 248,
   contrast: 0,
   sharpness: 0,
   whiten: null,

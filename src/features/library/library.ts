@@ -191,10 +191,6 @@ export async function listFolders(): Promise<LibraryFolder[]> {
   return getDb().folders.orderBy("createdAt").toArray();
 }
 
-export async function renameFolder(id: string, name: string): Promise<void> {
-  await getDb().folders.update(id, { name: cleanTitle(name) });
-}
-
 export async function deleteFolder(id: string): Promise<void> {
   const db = getDb();
   await db.documents
