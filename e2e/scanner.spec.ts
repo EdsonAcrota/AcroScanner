@@ -1,8 +1,24 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import type { Page } from "@playwright/test";
+import type { Locator, Page } from "@playwright/test";
 import sharp from "sharp";
 import { test, expect } from "@playwright/test";
+
+async function drag(
+  page: Page,
+  target: Locator,
+  dx: number,
+  dy: number,
+): Promise<void> {
+  const box = await target.boundingBox();
+  if (!box) throw new Error("El punto no es visible");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y + dy, { steps: 8 });
+  await page.mouse.up();
+}
 
 async function scanDocument(page: Page): Promise<void> {
   await page.goto("/");
@@ -84,7 +100,9 @@ test("reconoce texto y genera un PDF buscable", async ({ page }) => {
   await expect(page.getByText(/coincidencia/i)).toBeVisible();
 });
 
-test("usa cuadrícula, guías de curvatura, PDF directo y JPG A4", async ({ page }) => {
+test("usa cuadrícula, bordes curvos, guías opcionales, PDF directo y JPG A4", async ({
+  page,
+}) => {
   test.setTimeout(240_000);
 
   const ocrRequests: string[] = [];
@@ -117,44 +135,67 @@ test("usa cuadrícula, guías de curvatura, PDF directo y JPG A4", async ({ page
   await grid.uncheck();
   await expect(editor.locator("svg line")).toHaveCount(0);
 
-  // Dos guías de curvatura (1/3 y 2/3) con tres puntos arrastrables cada una.
-  await expect(editor.locator("svg path[data-guide]")).toHaveCount(2);
-  await expect(page.getByRole("slider", { name: /^Guía / })).toHaveCount(6);
+  // Las líneas guía son opcionales: no hay ninguna hasta que se agregan.
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(0);
+  await expect(page.getByRole("slider", { name: /^Guía / })).toHaveCount(0);
   await expect(page.getByText("Hoja plana")).toBeVisible();
 
-  const middle = page.getByRole("slider", {
-    name: "Guía superior, punto central",
+  // Un punto de curvatura en cada lado del marco.
+  await expect(
+    page.getByRole("slider", { name: /^Curvatura del borde / }),
+  ).toHaveCount(4);
+  const topEdge = page.getByRole("slider", {
+    name: "Curvatura del borde superior",
   });
+  const topBefore = Number(await topEdge.getAttribute("aria-valuenow"));
+  await drag(page, topEdge, 0, 30);
+  await expect
+    .poll(async () => Number(await topEdge.getAttribute("aria-valuenow")))
+    .toBeGreaterThan(topBefore + 10);
+  await expect(page.getByText("Se aplanará")).toBeVisible();
+  await page.getByRole("button", { name: "Enderezar bordes" }).click();
+  await expect(page.getByText("Hoja plana")).toBeVisible();
+
+  // El usuario agrega las guías que quiera y las quita.
+  const addGuide = page.getByRole("button", { name: /Agregar línea guía/i });
+  await addGuide.click();
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(1);
+  await expect(page.getByRole("slider", { name: /^Guía 1, / })).toHaveCount(3);
+  await addGuide.click();
+  await addGuide.click();
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(3);
+  await page.getByRole("button", { name: "Quitar línea guía 3" }).click();
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(2);
+  await expect(page.getByRole("slider", { name: /^Guía / })).toHaveCount(6);
+
+  const middle = page.getByRole("slider", { name: "Guía 1, punto central" });
   const before = Number(await middle.getAttribute("aria-valuenow"));
   const leftBefore = await page
-    .getByRole("slider", { name: "Guía superior, punto izquierdo" })
+    .getByRole("slider", { name: "Guía 1, punto izquierdo" })
     .getAttribute("aria-valuenow");
-
-  const box = await middle.boundingBox();
-  if (!box) throw new Error("El punto central de la guía no es visible");
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 40, {
-    steps: 8,
-  });
-  await page.mouse.up();
-
+  await drag(page, middle, 0, 40);
   await expect
     .poll(async () => Number(await middle.getAttribute("aria-valuenow")))
     .toBeGreaterThan(before + 10);
   await expect(
-    page.getByRole("slider", { name: "Guía superior, punto izquierdo" }),
+    page.getByRole("slider", { name: "Guía 1, punto izquierdo" }),
   ).toHaveAttribute("aria-valuenow", leftBefore ?? "");
   await expect(page.getByText("Se aplanará")).toBeVisible();
 
   // El teclado también mueve los puntos.
-  const right = page.getByRole("slider", {
-    name: "Guía inferior, punto derecho",
-  });
+  const right = page.getByRole("slider", { name: "Guía 2, punto derecho" });
   const rightBefore = Number(await right.getAttribute("aria-valuenow"));
   await right.focus();
   await right.press("ArrowUp");
   await expect(right).toHaveAttribute("aria-valuenow", String(rightBefore - 4));
+
+  // Y el borde inferior curvado se aplana junto con la guía.
+  await drag(
+    page,
+    page.getByRole("slider", { name: "Curvatura del borde inferior" }),
+    0,
+    -25,
+  );
 
   await page.getByRole("button", { name: /Enderezar documento/i }).click();
   await expect(
@@ -189,4 +230,41 @@ test("usa cuadrícula, guías de curvatura, PDF directo y JPG A4", async ({ page
   const metadata = await sharp(jpgPath).metadata();
   expect(metadata.width).toBe(2480);
   expect(metadata.height).toBe(3508);
+});
+
+test("gira la imagen antes de ajustar las esquinas", async ({ page }) => {
+  test.setTimeout(180_000);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: /Escanear documento/i }).click();
+  await page
+    .locator('input[type="file"]')
+    .nth(1)
+    .setInputFiles(path.join(import.meta.dirname, "fixtures", "documento.jpg"));
+  await expect(
+    page.getByRole("heading", { name: "Ajusta las esquinas" }),
+  ).toBeVisible({ timeout: 90_000 });
+
+  const preview = page.getByAltText(/Vista previa del documento capturado/i);
+  const width = await preview.getAttribute("width");
+  const height = await preview.getAttribute("height");
+  expect(width).not.toBe(height);
+
+  await page.getByRole("button", { name: "Girar a la derecha" }).click();
+  await expect(preview).toHaveAttribute("width", height ?? "");
+  await expect(preview).toHaveAttribute("height", width ?? "");
+  await expect(
+    page.getByText("Resolución original").locator(".."),
+  ).toContainText(/\d+ × \d+/);
+
+  await page.getByRole("button", { name: "Girar a la izquierda" }).click();
+  await expect(preview).toHaveAttribute("width", width ?? "");
+  await page.getByRole("button", { name: "Girar a la izquierda" }).click();
+  await expect(preview).toHaveAttribute("width", height ?? "");
+
+  // Tras girar, las esquinas se vuelven a detectar y se puede enderezar.
+  await page.getByRole("button", { name: /Enderezar documento/i }).click();
+  await expect(page.getByAltText(/perspectiva corregida/i)).toBeVisible({
+    timeout: 90_000,
+  });
 });

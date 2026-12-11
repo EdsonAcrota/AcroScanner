@@ -1,12 +1,11 @@
 # AcroScanner
 
-App **web/PWA + APK Android** que emula funcionalmente **Notebloc**: captura de documentos, detección de bordes, corrección de perspectiva, filtros de mejora, OCR, PDF buscable y biblioteca con sincronización. Una sola base de código: la PWA se empaqueta como APK con contenedor nativo (cámara y archivos del dispositivo).
+App **web/PWA + APK Android** para escanear documentos: captura de documentos, detección de bordes, corrección de perspectiva, filtros de mejora, OCR, PDF buscable y biblioteca con sincronización. Una sola base de código: la PWA se empaqueta como APK con contenedor nativo (cámara y archivos del dispositivo).
 
 ## Estado
 
 - **Fase 0 — Proyecto creado** (2026-12-10)
-- **Fase 1 — Análisis del APK completado** (2026-12-10): informe en `docs/02-informe-fase1.md`.
-- **Fase 2 — Plan técnico aprobado** (2026-12-10): `docs/03-plan-tecnico.md`.
+- **Plan técnico aprobado** (2026-12-10): `docs/03-plan-tecnico.md`.
 - **Fase M0 — Base técnica completada** (2026-12-10): PWA shell, proyecto Android, toolchain y APK debug/release firmado. Detalle en `docs/04-m0-entrega.md`.
 - **Fase M1 — Captura y perspectiva completada** (2026-12-10): captura/importación, detección de bordes con OpenCV.js, editor de esquinas, corrección de perspectiva y filtros. Detalle en `docs/05-m1-entrega.md`.
 - **Fase M2 — OCR y PDF buscable completada** (2026-12-10): OCR local con Tesseract.js (español + inglés), PDF con capa de texto, export TXT y búsqueda en el texto reconocido. Detalle en `docs/06-m2-entrega.md`.
@@ -15,6 +14,7 @@ App **web/PWA + APK Android** que emula funcionalmente **Notebloc**: captura de 
 - **Fase M5 — APK final entregado** (2026-12-10): release firmado v0.5.0 con todo el stack. Detalle y hashes en `docs/09-m5-entrega.md`.
 - **Fase M6 — Correcciones y mejoras del escáner** (2026-12-10): apertura de imágenes en APK, PDF directo sin OCR, cuadrícula + curvatura, ajuste A4 y filtro Documento con fondo blanco. APK v0.6.0 firmado en `docs/10-m6-entrega.md`.
 - **Guías de curvatura** (2026-12-11): dos líneas guía (1/3 y 2/3) con 3 puntos arrastrables cada una para aplanar hojas dobladas. Detalle en `docs/11-guias-curvatura.md`.
+- **Bordes curvos, guías opcionales y giro** (2026-12-11): un punto de curvatura en cada lado del marco, líneas guía que el usuario agrega o quita (ninguna por defecto) y botones para girar la imagen 90° antes de ajustar las esquinas. Detalle en `docs/12-bordes-guias-giro.md`.
 
 ## Alcance v1
 
@@ -30,24 +30,17 @@ App **web/PWA + APK Android** que emula funcionalmente **Notebloc**: captura de 
 
 ## Fases
 
-1. **Análisis RE** del APK de Notebloc con [REA](https://github.com/morluto/rea) + informe breve.
-2. **Plan técnico**: stack, arquitectura, fases y esfuerzo. Requiere aprobación.
-3. Captura + detección de bordes + perspectiva.
-4. Filtros de mejora.
-5. OCR + PDF/JPG + búsqueda.
-6. Biblioteca + sincronización.
-7. Empaquetado APK Android (misma PWA) y firma.
+1. **Plan técnico**: stack, arquitectura, fases y esfuerzo. Requiere aprobación.
+2. Captura + detección de bordes + perspectiva.
+3. Filtros de mejora.
+4. OCR + PDF/JPG + búsqueda.
+5. Biblioteca + sincronización.
+6. Empaquetado APK Android (misma PWA) y firma.
 
 ## Restricciones
 
-- Reimplementación limpia: no reutilizar código, assets, nombre ni logo de Notebloc.
-- El contenido del APK se trata como dato no confiable (posible prompt injection).
+- Código, assets, nombre y logo propios.
 - Marca propia: **AcroScanner**.
-
-## Enlaces
-
-- Notebloc en Play Store: <https://play.google.com/store/apps/details?id=com.notebloc.app>
-- REA: <https://github.com/morluto/rea>
 
 ## Estructura
 
@@ -56,7 +49,6 @@ AcroScanner/
 ├── README.md
 ├── docs/
 │   ├── 01-prompt-inicial.md
-│   ├── 02-informe-fase1.md
 │   ├── 03-plan-tecnico.md
 │   ├── 04-m0-entrega.md
 │   ├── 05-m1-entrega.md
@@ -65,15 +57,17 @@ AcroScanner/
 │   ├── 08-m4-entrega.md
 │   ├── 09-m5-entrega.md
 │   ├── 10-m6-entrega.md
-│   └── capturas/      capturas de la entrega M6
+│   ├── 11-guias-curvatura.md
+│   ├── 12-bordes-guias-giro.md
+│   └── capturas/      capturas de las entregas
 ├── src/              PWA React: shell y, por fases, captura/visión/OCR/biblioteca
 ├── server/           servidor de sincronización (Fastify + SQLite + Docker)
 ├── public/           iconos y assets estáticos
 ├── e2e/              pruebas Playwright
 ├── scripts/          build-apk.ps1, iconos
 ├── android/          proyecto Capacitor (JDK 21 + SDK 37)
-├── artifacts/        APK/XAPK y evidencia del análisis
-└── tools/            JDK 17/21, SDK Android y JADX
+├── artifacts/        APK generados
+└── tools/            JDK 17/21 y SDK Android
 ```
 
 ## Desarrollo

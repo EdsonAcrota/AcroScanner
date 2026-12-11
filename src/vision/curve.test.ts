@@ -1,16 +1,25 @@
 import { describe, expect, it } from "vitest";
 import type { Quad } from "./geometry";
 import {
+  addGuide,
   applyHomography,
   columnProfile,
-  defaultGuides,
+  defaultEdges,
+  defaultGuideLine,
+  edgeLine,
+  framePath,
   guideControl,
   guidePoint,
   guideSag,
-  guidesAreStraight,
+  isFlat,
+  MAX_GUIDES,
+  nextGuideFraction,
+  rectifiedColumn,
   rectifiedRow,
+  refitEdges,
   refitGuides,
   sampleGuide,
+  type CurveGuide,
   type GuideLine,
 } from "./curve";
 
@@ -21,15 +30,83 @@ const quad: Quad = [
   { x: 100, y: 1000 },
 ];
 
-describe("defaultGuides", () => {
-  it("coloca dos guías a 1/3 y 2/3 de la altura con 3 puntos sobre los bordes", () => {
-    const [top, bottom] = defaultGuides(quad);
-    expect(top.left).toEqual({ x: 100, y: 400 });
-    expect(top.right).toEqual({ x: 700, y: 400 });
-    expect(top.middle).toEqual({ x: 400, y: 400 });
-    expect(bottom.left).toEqual({ x: 100, y: 700 });
-    expect(bottom.right).toEqual({ x: 700, y: 700 });
-    expect(bottom.middle).toEqual({ x: 400, y: 700 });
+describe("puntos de curvatura de los bordes", () => {
+  it("empiezan en el centro de cada lado", () => {
+    expect(defaultEdges(quad)).toEqual({
+      top: { x: 400, y: 100 },
+      right: { x: 700, y: 550 },
+      bottom: { x: 400, y: 1000 },
+      left: { x: 100, y: 550 },
+    });
+  });
+
+  it("cada lado es la curva esquina → punto → esquina", () => {
+    const edges = defaultEdges(quad);
+    expect(edgeLine(quad, edges, "left")).toEqual({
+      left: { x: 100, y: 100 },
+      middle: { x: 100, y: 550 },
+      right: { x: 100, y: 1000 },
+    });
+    expect(edgeLine(quad, edges, "bottom").left).toEqual({ x: 100, y: 1000 });
+  });
+
+  it("con bordes rectos y sin guías la hoja es plana", () => {
+    expect(isFlat(quad, { edges: defaultEdges(quad), guides: [] })).toBe(true);
+    expect(isFlat(null, null)).toBe(true);
+  });
+
+  it("un borde curvado hace que se aplane", () => {
+    const edges = { ...defaultEdges(quad), top: { x: 400, y: 140 } };
+    expect(isFlat(quad, { edges, guides: [] })).toBe(false);
+  });
+
+  it("mover el punto a lo largo del lado no lo curva", () => {
+    const edges = { ...defaultEdges(quad), top: { x: 450, y: 100 } };
+    expect(isFlat(quad, { edges, guides: [] })).toBe(true);
+  });
+
+  it("acompañan a las esquinas conservando lo que movió el usuario", () => {
+    const edges = { ...defaultEdges(quad), right: { x: 730, y: 550 } };
+    const moved: Quad = [
+      { x: 100, y: 100 },
+      { x: 760, y: 100 },
+      { x: 760, y: 1000 },
+      { x: 100, y: 1000 },
+    ];
+    const next = refitEdges(edges, quad, moved);
+    expect(next.right).toEqual({ x: 790, y: 550 });
+    expect(next.top).toEqual({ x: 430, y: 100 });
+    expect(next.left).toEqual({ x: 100, y: 550 });
+  });
+
+  it("el marco se dibuja con un tramo curvo por lado", () => {
+    const path = framePath(quad, defaultEdges(quad));
+    expect(path.startsWith("M 100 100")).toBe(true);
+    expect(path.match(/Q /g)).toHaveLength(4);
+    expect(path.endsWith("Z")).toBe(true);
+  });
+});
+
+describe("líneas guía opcionales", () => {
+  it("no hay guías hasta que el usuario las agrega", () => {
+    expect(isFlat(quad, { edges: defaultEdges(quad), guides: [] })).toBe(true);
+  });
+
+  it("la primera guía va al centro y las siguientes al mayor hueco", () => {
+    expect(nextGuideFraction([])).toBe(0.5);
+    let guides: CurveGuide[] = addGuide([], quad);
+    expect(guides[0].left).toEqual({ x: 100, y: 550 });
+    expect(guides[0].middle).toEqual({ x: 400, y: 550 });
+    guides = addGuide(guides, quad);
+    expect(guides[1].fraction).toBe(0.25);
+    guides = addGuide(guides, quad);
+    expect(guides[2].fraction).toBe(0.75);
+  });
+
+  it("no pasa del máximo de guías", () => {
+    let guides: CurveGuide[] = [];
+    for (let i = 0; i < MAX_GUIDES + 3; i += 1) guides = addGuide(guides, quad);
+    expect(guides).toHaveLength(MAX_GUIDES);
   });
 
   it("sigue los bordes de una hoja inclinada", () => {
@@ -39,15 +116,19 @@ describe("defaultGuides", () => {
       { x: 660, y: 960 },
       { x: 30, y: 900 },
     ];
-    const [top] = defaultGuides(tilted);
-    expect(top.left.x).toBeCloseTo(10, 5);
-    expect(top.left.y).toBeCloseTo(300, 5);
-    expect(top.right.x).toBeCloseTo(620, 5);
-    expect(top.right.y).toBeCloseTo(360, 5);
+    const line = defaultGuideLine(tilted, 1 / 3);
+    expect(line.left.x).toBeCloseTo(10, 5);
+    expect(line.left.y).toBeCloseTo(300, 5);
+    expect(line.right.x).toBeCloseTo(620, 5);
+    expect(line.right.y).toBeCloseTo(360, 5);
   });
 
-  it("las guías iniciales son rectas", () => {
-    expect(guidesAreStraight(defaultGuides(quad))).toBe(true);
+  it("una guía curvada hace que se aplane", () => {
+    const [guide] = addGuide([], quad);
+    const curved = { ...guide, middle: { x: 400, y: 600 } };
+    expect(isFlat(quad, { edges: defaultEdges(quad), guides: [curved] })).toBe(
+      false,
+    );
   });
 });
 
@@ -72,7 +153,6 @@ describe("curva por tres puntos", () => {
 
   it("mide la flecha como fracción de la cuerda", () => {
     expect(guideSag(line)).toBeCloseTo(0.1, 6);
-    expect(guidesAreStraight([line, line])).toBe(false);
   });
 
   it("muestrea de izquierda a derecha", () => {
@@ -88,8 +168,8 @@ describe("curva por tres puntos", () => {
 
 describe("refitGuides", () => {
   it("las guías acompañan a las esquinas conservando lo que movió el usuario", () => {
-    const guides = defaultGuides(quad);
-    guides[0] = { ...guides[0], middle: { x: 400, y: 430 } };
+    const guides = addGuide(addGuide([], quad), quad);
+    guides[0] = { ...guides[0], middle: { x: 400, y: 580 } };
     const moved: Quad = [
       { x: 100, y: 130 },
       { x: 700, y: 130 },
@@ -97,17 +177,18 @@ describe("refitGuides", () => {
       { x: 100, y: 1030 },
     ];
     const next = refitGuides(guides, quad, moved);
-    expect(next[0].left).toEqual({ x: 100, y: 430 });
-    expect(next[0].middle).toEqual({ x: 400, y: 460 });
-    expect(next[1].right).toEqual({ x: 700, y: 730 });
+    expect(next[0].left).toEqual({ x: 100, y: 580 });
+    expect(next[0].middle).toEqual({ x: 400, y: 610 });
+    expect(next[1].right).toEqual({ x: 700, y: 355 });
+    expect(next[1].fraction).toBe(0.25);
   });
 });
 
 describe("applyHomography", () => {
   it("la identidad no mueve el punto", () => {
-    expect(applyHomography([1, 0, 0, 0, 1, 0, 0, 0, 1], { x: 3, y: 4 })).toEqual(
-      { x: 3, y: 4 },
-    );
+    expect(
+      applyHomography([1, 0, 0, 0, 1, 0, 0, 0, 1], { x: 3, y: 4 }),
+    ).toEqual({ x: 3, y: 4 });
   });
 
   it("divide por la coordenada homogénea", () => {
@@ -145,24 +226,53 @@ describe("columnProfile", () => {
 });
 
 describe("rectifiedRow", () => {
-  it("con guías rectas no cambia la fila", () => {
-    const top = { base: 100, shift: 0 };
-    const bottom = { base: 200, shift: 0 };
-    expect(rectifiedRow(150, top, bottom)).toBe(150);
+  it("con curvas rectas no cambia la fila", () => {
+    const anchors = [
+      { base: 0, shift: 0 },
+      { base: 100, shift: 0 },
+      { base: 200, shift: 0 },
+    ];
+    expect(rectifiedRow(150, anchors)).toBe(150);
+    expect(rectifiedRow(150, [])).toBe(150);
   });
 
-  it("lleva cada guía a su cuerda e interpola entre ambas", () => {
-    const top = { base: 100, shift: 20 };
-    const bottom = { base: 200, shift: 40 };
-    expect(rectifiedRow(100, top, bottom)).toBe(120);
-    expect(rectifiedRow(200, top, bottom)).toBe(240);
-    expect(rectifiedRow(150, top, bottom)).toBe(180);
-    expect(rectifiedRow(0, top, bottom)).toBe(0);
+  it("lleva cada curva a su cuerda e interpola entre vecinas", () => {
+    const anchors = [
+      { base: 0, shift: 10 },
+      { base: 100, shift: 20 },
+      { base: 200, shift: 40 },
+    ];
+    expect(rectifiedRow(0, anchors)).toBe(10);
+    expect(rectifiedRow(50, anchors)).toBe(65);
+    expect(rectifiedRow(100, anchors)).toBe(120);
+    expect(rectifiedRow(150, anchors)).toBe(180);
+    expect(rectifiedRow(200, anchors)).toBe(240);
   });
 
-  it("si las guías se cruzan usa el desplazamiento medio", () => {
-    const top = { base: 200, shift: 10 };
-    const bottom = { base: 100, shift: 30 };
-    expect(rectifiedRow(50, top, bottom)).toBe(70);
+  it("fuera de las curvas mantiene el desplazamiento del extremo", () => {
+    const anchors = [
+      { base: 10, shift: 5 },
+      { base: 90, shift: -5 },
+    ];
+    expect(rectifiedRow(0, anchors)).toBe(5);
+    expect(rectifiedRow(100, anchors)).toBe(95);
+  });
+
+  it("si dos curvas casi coinciden usa el desplazamiento medio", () => {
+    const anchors = [
+      { base: 100, shift: 10 },
+      { base: 100.5, shift: 30 },
+      { base: 300, shift: 0 },
+    ];
+    expect(rectifiedRow(100.2, anchors)).toBeCloseTo(120.2, 6);
+  });
+});
+
+describe("rectifiedColumn", () => {
+  it("reparte el desplazamiento de los lados a lo ancho", () => {
+    expect(rectifiedColumn(0, 101, 10, -20)).toBe(10);
+    expect(rectifiedColumn(100, 101, 10, -20)).toBe(80);
+    expect(rectifiedColumn(50, 101, 10, -20)).toBe(45);
+    expect(rectifiedColumn(50, 101, 0, 0)).toBe(50);
   });
 });

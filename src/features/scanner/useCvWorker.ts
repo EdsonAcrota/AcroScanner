@@ -5,8 +5,13 @@ import type {
   WorkerRequestInput,
   WorkerResponse,
 } from "../../vision/types";
-import type { ColorMode, FilterId, FilterParams } from "../../vision/types";
-import type { CurveGuides } from "../../vision/curve";
+import type {
+  ColorMode,
+  FilterId,
+  FilterParams,
+  RotateDirection,
+} from "../../vision/types";
+import type { Curvature } from "../../vision/curve";
 import { orderCorners, type Quad } from "../../vision/geometry";
 
 type LoadedResponse = Extract<WorkerResponse, { type: "loaded" }>;
@@ -20,12 +25,22 @@ interface PendingRequest {
   reject: (error: Error) => void;
 }
 
+function toLoaded(response: LoadedResponse): LoadedImage {
+  return {
+    preview: response.preview,
+    width: response.width,
+    height: response.height,
+    previewWidth: response.previewWidth,
+    previewHeight: response.previewHeight,
+    corners: orderCorners(response.corners),
+    confidence: response.confidence,
+  };
+}
+
 export interface CvWorkerApi {
   load: (blob: Blob) => Promise<LoadedImage>;
-  warp: (
-    corners: Quad,
-    guides?: CurveGuides | null,
-  ) => Promise<WarpedImage>;
+  rotate: (direction: RotateDirection) => Promise<LoadedImage>;
+  warp: (corners: Quad, curvature?: Curvature | null) => Promise<WarpedImage>;
   filterPreview: (
     filter: FilterId,
     colorMode: ColorMode,
@@ -112,26 +127,23 @@ export function useCvWorker(): CvWorkerApi {
 
   const load = useCallback(
     async (blob: Blob) => {
-      const response = await request<LoadedResponse>({ type: "load", blob });
-      return {
-        preview: response.preview,
-        width: response.width,
-        height: response.height,
-        previewWidth: response.previewWidth,
-        previewHeight: response.previewHeight,
-        corners: orderCorners(response.corners),
-        confidence: response.confidence,
-      };
+      return toLoaded(await request<LoadedResponse>({ type: "load", blob }));
     },
     [request],
   );
 
+  const rotate = useCallback(
+    async (direction: RotateDirection) =>
+      toLoaded(await request<LoadedResponse>({ type: "rotate", direction })),
+    [request],
+  );
+
   const warp = useCallback(
-    async (corners: Quad, guides: CurveGuides | null = null) => {
+    async (corners: Quad, curvature: Curvature | null = null) => {
       const response = await request<WarpedResponse>({
         type: "warp",
         corners,
-        guides,
+        curvature,
       });
       return {
         preview: response.preview,
@@ -172,5 +184,5 @@ export function useCvWorker(): CvWorkerApi {
     await request<ResetResponse>({ type: "reset" });
   }, [request]);
 
-  return { load, warp, filterPreview, exportJpeg, reset };
+  return { load, rotate, warp, filterPreview, exportJpeg, reset };
 }

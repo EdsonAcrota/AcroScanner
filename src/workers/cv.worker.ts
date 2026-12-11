@@ -319,13 +319,7 @@ function detectQuad(
   collectQuads(cv, edges, minArea, candidates);
 
   const otsu = new cv.Mat();
-  cv.threshold(
-    blurred,
-    otsu,
-    0,
-    255,
-    cv.THRESH_BINARY + cv.THRESH_OTSU,
-  );
+  cv.threshold(blurred, otsu, 0, 255, cv.THRESH_BINARY + cv.THRESH_OTSU);
   collectQuads(cv, otsu, minArea, candidates);
 
   let best: Point[] | null = null;
@@ -442,7 +436,7 @@ function detectQuad(
   return { corners, confidence };
 }
 
-// --- Guías de curvatura -----------------------------------------------------
+// --- Curvatura: bordes y líneas guía ----------------------------------------
 // Copias locales de src/vision/curve.ts (probadas allí): este worker clásico no
 // puede importar módulos en tiempo de ejecución.
 
@@ -452,7 +446,25 @@ interface GuideLine {
   right: Point;
 }
 
-type CurveGuides = [GuideLine, GuideLine];
+interface EdgeHandles {
+  top: Point;
+  right: Point;
+  bottom: Point;
+  left: Point;
+}
+
+interface Curvature {
+  edges: EdgeHandles;
+  guides: GuideLine[];
+}
+
+interface CurveLines {
+  top: GuideLine;
+  right: GuideLine;
+  bottom: GuideLine;
+  left: GuideLine;
+  guides: GuideLine[];
+}
 
 const STRAIGHT_TOLERANCE = 0.002;
 const GUIDE_SAMPLES = 96;
@@ -467,9 +479,27 @@ function guideSag(line: GuideLine): number {
   return Math.abs(cross) / (chord * chord);
 }
 
-function guidesAreStraight(guides: CurveGuides | null | undefined): boolean {
-  if (!guides) return true;
-  return guides.every((line) => guideSag(line) < STRAIGHT_TOLERANCE);
+function curveLines(quad: Quad, curvature: Curvature): CurveLines {
+  const [topLeft, topRight, bottomRight, bottomLeft] = quad;
+  const { edges } = curvature;
+  return {
+    top: { left: topLeft, middle: edges.top, right: topRight },
+    right: { left: topRight, middle: edges.right, right: bottomRight },
+    bottom: { left: bottomLeft, middle: edges.bottom, right: bottomRight },
+    left: { left: topLeft, middle: edges.left, right: bottomLeft },
+    guides: curvature.guides,
+  };
+}
+
+function linesAreFlat(lines: CurveLines | null): boolean {
+  if (!lines) return true;
+  return [
+    lines.top,
+    lines.right,
+    lines.bottom,
+    lines.left,
+    ...lines.guides,
+  ].every((line) => guideSag(line) < STRAIGHT_TOLERANCE);
 }
 
 function sampleGuide(line: GuideLine, samples: number): Point[] {
@@ -537,21 +567,24 @@ function columnProfile(
 }
 
 function matrixValues(mat: any): number[] {
-  const data = mat.data64F && mat.data64F.length >= 9 ? mat.data64F : mat.data32F;
+  const data =
+    mat.data64F && mat.data64F.length >= 9 ? mat.data64F : mat.data32F;
   return Array.from(data as ArrayLike<number>).slice(0, 9);
 }
 
 /**
- * Endereza y aplana a la vez una hoja doblada. Cada guía se lleva al espacio
- * enderezado con la homografía de las esquinas; por columna se mide cuánto se
- * separa de su cuerda y ese desplazamiento se interpola (y prolonga) entre las
- * dos guías. El mapa final apunta directamente a la foto original, así que el
- * aplanado no pierde resolución ni recorta lo que quedó fuera del marco.
+ * Endereza y aplana a la vez una hoja doblada. Los cuatro lados y las líneas
+ * guía se llevan al espacio enderezado con la homografía de las esquinas. Por
+ * columna, los lados superior e inferior y las guías dan cuánto se separa cada
+ * curva de su cuerda, y ese desplazamiento vertical se interpola entre curvas
+ * vecinas; los lados izquierdo y derecho dan un desplazamiento horizontal por
+ * fila que se reparte a lo ancho. El mapa final apunta directamente a la foto
+ * original, así que el aplanado no pierde resolución.
  */
-function warpQuadWithGuides(
+function warpQuadWithCurvature(
   cv: CV,
   src: any,
-  guides: CurveGuides,
+  lines: CurveLines,
   outWidth: number,
   outHeight: number,
   sourcePoints: any,
@@ -564,19 +597,27 @@ function warpQuadWithGuides(
   forward.delete();
   inverse.delete();
 
-  const [top, bottom] = guides.map((line) =>
-    columnProfile(
-      sampleGuide(line, GUIDE_SAMPLES).map((point) =>
-        applyHomography(toOutput, point),
-      ),
-      outWidth,
-    ),
+  const rectified = (line: GuideLine): Point[] =>
+    sampleGuide(line, GUIDE_SAMPLES).map((point) =>
+      applyHomography(toOutput, point),
+    );
+  const swap = (point: Point): Point => ({ x: point.y, y: point.x });
+
+  const horizontal = [lines.top, ...lines.guides, lines.bottom].map((line) =>
+    columnProfile(rectified(line), outWidth),
   );
-  const minGap = Math.max(4, outHeight * 0.05);
+  const left = columnProfile(rectified(lines.left).map(swap), outHeight).shift;
+  const right = columnProfile(
+    rectified(lines.right).map(swap),
+    outHeight,
+  ).shift;
+  const minGap = Math.max(4, outHeight * 0.02);
+  const lastColumn = Math.max(1, outWidth - 1);
 
   const output = new cv.Mat(outHeight, outWidth, src.type());
   const border = new cv.Scalar(255, 255, 255, 255);
   const tileWidth = 512;
+  const anchors = horizontal.map(() => ({ base: 0, shift: 0 }));
 
   try {
     for (let start = 0; start < outWidth; start += tileWidth) {
@@ -588,33 +629,57 @@ function warpQuadWithGuides(
 
       for (let i = 0; i < currentWidth; i += 1) {
         const x = start + i;
-        const topBase = top.base[x];
-        const topShift = top.shift[x];
-        const gap = bottom.base[x] - topBase;
-        const slope = gap < minGap ? 0 : (bottom.shift[x] - topShift) / gap;
-        const flat = gap < minGap ? (topShift + bottom.shift[x]) / 2 : 0;
-
-        const a = toSource[0] * x + toSource[2];
-        const b = toSource[3] * x + toSource[5];
-        const c = toSource[6] * x + toSource[8];
+        for (let k = 0; k < horizontal.length; k += 1) {
+          anchors[k].base = horizontal[k].base[x];
+          anchors[k].shift = horizontal[k].shift[x];
+        }
+        anchors.sort((a, b) => a.base - b.base);
+        const s = Math.min(1, x / lastColumn);
+        const first = anchors[0];
+        const last = anchors[anchors.length - 1];
+        let segment = 1;
 
         for (let y = 0; y < outHeight; y += 1) {
-          const rectifiedY =
-            gap < minGap
-              ? y + flat
-              : y + topShift + slope * (y - topBase);
-          const w = c + toSource[7] * rectifiedY;
+          let rectifiedY: number;
+          if (y <= first.base) {
+            rectifiedY = y + first.shift;
+          } else if (y >= last.base) {
+            rectifiedY = y + last.shift;
+          } else {
+            while (segment < anchors.length - 1 && anchors[segment].base < y) {
+              segment += 1;
+            }
+            const above = anchors[segment - 1];
+            const below = anchors[segment];
+            const gap = below.base - above.base;
+            rectifiedY =
+              gap < minGap
+                ? y + (above.shift + below.shift) / 2
+                : y +
+                  above.shift +
+                  ((below.shift - above.shift) * (y - above.base)) / gap;
+          }
+          const rectifiedX = x + left[y] * (1 - s) + right[y] * s;
+
+          const w =
+            toSource[6] * rectifiedX + toSource[7] * rectifiedY + toSource[8];
           const safe = Math.abs(w) < 1e-12 ? 1e-12 : w;
           const index = y * currentWidth + i;
-          mapXData[index] = (a + toSource[1] * rectifiedY) / safe;
-          mapYData[index] = (b + toSource[4] * rectifiedY) / safe;
+          mapXData[index] =
+            (toSource[0] * rectifiedX +
+              toSource[1] * rectifiedY +
+              toSource[2]) /
+            safe;
+          mapYData[index] =
+            (toSource[3] * rectifiedX +
+              toSource[4] * rectifiedY +
+              toSource[5]) /
+            safe;
         }
       }
 
       const tile = new cv.Mat();
-      const region = output.roi(
-        new cv.Rect(start, 0, currentWidth, outHeight),
-      );
+      const region = output.roi(new cv.Rect(start, 0, currentWidth, outHeight));
       try {
         cv.remap(
           src,
@@ -641,13 +706,35 @@ function warpQuadWithGuides(
   return output;
 }
 
+/** Gira la imagen 90° copiando los píxeles (sirve para cualquier Mat de 8 bits). */
+function rotateMat90(cv: CV, src: any, clockwise: boolean): any {
+  const rows = src.rows;
+  const cols = src.cols;
+  const channels = src.channels();
+  const dst = new cv.Mat(cols, rows, src.type());
+  const from = src.data as Uint8Array;
+  const to = dst.data as Uint8Array;
+  for (let y = 0; y < rows; y += 1) {
+    for (let x = 0; x < cols; x += 1) {
+      // Horario: (x, y) → (rows - 1 - y, x). Antihorario: (x, y) → (y, cols - 1 - x).
+      const nx = clockwise ? rows - 1 - y : y;
+      const ny = clockwise ? x : cols - 1 - x;
+      const source = (y * cols + x) * channels;
+      const target = (ny * rows + nx) * channels;
+      for (let c = 0; c < channels; c += 1) {
+        to[target + c] = from[source + c];
+      }
+    }
+  }
+  return dst;
+}
+
 function warpQuad(
   cv: CV,
   src: any,
   quad: Quad,
-  guides: CurveGuides | null = null,
+  lines: CurveLines | null = null,
 ): any {
-
   const [topLeft, topRight, bottomRight, bottomLeft] = quad;
   const width = Math.max(
     Math.hypot(topRight.x - topLeft.x, topRight.y - topLeft.y),
@@ -683,12 +770,12 @@ function warpQuad(
     outHeight - 1,
   ]);
 
-  if (!guidesAreStraight(guides)) {
+  if (lines && !linesAreFlat(lines)) {
     try {
-      return warpQuadWithGuides(
+      return warpQuadWithCurvature(
         cv,
         src,
-        guides as CurveGuides,
+        lines,
         outWidth,
         outHeight,
         sourcePoints,
@@ -701,10 +788,7 @@ function warpQuad(
   }
 
   // Hoja plana: el enderezado de siempre, sin cambios.
-  const transform = cv.getPerspectiveTransform(
-    sourcePoints,
-    destinationPoints,
-  );
+  const transform = cv.getPerspectiveTransform(sourcePoints, destinationPoints);
   const output = new cv.Mat();
   cv.warpPerspective(
     src,
@@ -757,7 +841,30 @@ async function handleLoad(request: { id: number; blob: Blob }): Promise<void> {
 
   sourceMat = full;
   previewMat = resizeToMax(cv, sourceMat, MAX_PREVIEW_SIDE);
+  await respondLoaded(cv, request.id);
+}
 
+/** Gira la imagen cargada 90° y vuelve a detectar el documento. */
+async function handleRotate(request: {
+  id: number;
+  direction: "left" | "right";
+}): Promise<void> {
+  if (!sourceMat || !previewMat) {
+    throw new Error("Primero hay que cargar una imagen");
+  }
+  const { cv } = await getCv();
+  clearWarped();
+  const clockwise = request.direction === "right";
+  const rotatedSource = rotateMat90(cv, sourceMat, clockwise);
+  const rotatedPreview = rotateMat90(cv, previewMat, clockwise);
+  clearMat(sourceMat);
+  clearMat(previewMat);
+  sourceMat = rotatedSource;
+  previewMat = rotatedPreview;
+  await respondLoaded(cv, request.id);
+}
+
+async function respondLoaded(cv: CV, id: number): Promise<void> {
   const detection = detectQuad(cv, sourceMat);
   const scaleX = previewMat.cols / sourceMat.cols;
   const scaleY = previewMat.rows / sourceMat.rows;
@@ -769,7 +876,7 @@ async function handleLoad(request: { id: number; blob: Blob }): Promise<void> {
   const preview = await matToJpeg(previewMat, 0.9);
 
   respond({
-    id: request.id,
+    id,
     ok: true,
     type: "loaded",
     preview,
@@ -785,7 +892,7 @@ async function handleLoad(request: { id: number; blob: Blob }): Promise<void> {
 async function handleWarp(request: {
   id: number;
   corners: Quad;
-  guides?: CurveGuides | null;
+  curvature?: Curvature | null;
 }): Promise<void> {
   if (!sourceMat || !previewMat) {
     throw new Error("Primero hay que cargar una imagen");
@@ -805,15 +912,24 @@ async function handleWarp(request: {
     x: point.x * scaleX,
     y: point.y * scaleY,
   });
-  const sourceGuides = request.guides
-    ? (request.guides.map((line) => ({
-        left: scalePoint(line.left),
-        middle: scalePoint(line.middle),
-        right: scalePoint(line.right),
-      })) as CurveGuides)
+  const scaleLine = (line: GuideLine): GuideLine => ({
+    left: scalePoint(line.left),
+    middle: scalePoint(line.middle),
+    right: scalePoint(line.right),
+  });
+  const lines = request.curvature
+    ? curveLines(sourceCorners, {
+        edges: {
+          top: scalePoint(request.curvature.edges.top),
+          right: scalePoint(request.curvature.edges.right),
+          bottom: scalePoint(request.curvature.edges.bottom),
+          left: scalePoint(request.curvature.edges.left),
+        },
+        guides: request.curvature.guides.map(scaleLine),
+      })
     : null;
 
-  warpedMat = warpQuad(cv, sourceMat, sourceCorners, sourceGuides);
+  warpedMat = warpQuad(cv, sourceMat, sourceCorners, lines);
   warpedPreviewMat = resizeToMax(cv, warpedMat, MAX_FILTER_PREVIEW_SIDE);
   const preview = await matToJpeg(warpedPreviewMat, 0.9);
 
@@ -888,6 +1004,9 @@ scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
     switch (request.type) {
       case "load":
         await handleLoad(request);
+        break;
+      case "rotate":
+        await handleRotate(request);
         break;
       case "warp":
         await handleWarp(request);
