@@ -14,6 +14,7 @@ App **web/PWA + APK Android** que emula funcionalmente **Notebloc**: captura de 
 - **Fase M4 — Sincronización completada** (2026-12-10): servidor propio en Docker (Fastify + SQLite) y sync incremental con lápidas desde la app. Detalle en `docs/08-m4-entrega.md`.
 - **Fase M5 — APK final entregado** (2026-12-10): release firmado v0.5.0 con todo el stack. Detalle y hashes en `docs/09-m5-entrega.md`.
 - **Fase M6 — Correcciones y mejoras del escáner** (2026-12-10): apertura de imágenes en APK, PDF directo sin OCR, cuadrícula + curvatura, ajuste A4 y filtro Documento con fondo blanco. APK v0.6.0 firmado en `docs/10-m6-entrega.md`.
+- **Guías de curvatura** (2026-12-11): dos líneas guía (1/3 y 2/3) con 3 puntos arrastrables cada una para aplanar hojas dobladas. Detalle en `docs/11-guias-curvatura.md`.
 
 ## Alcance v1
 

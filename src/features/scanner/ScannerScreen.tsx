@@ -19,7 +19,12 @@ import { OcrPanel } from "../ocr/OcrPanel";
 import { buildSearchablePdf } from "../ocr/searchable-pdf";
 import { saveScan } from "../library/library";
 import { useObjectUrl } from "../../lib/use-object-url";
-import { clampCurve } from "../../vision/curve";
+import {
+  defaultGuides,
+  guidesAreStraight,
+  refitGuides,
+  type CurveGuides,
+} from "../../vision/curve";
 import {
   isConvex,
   quadArea,
@@ -85,7 +90,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
   const [step, setStep] = useState<Step>("capture");
   const [image, setImage] = useState<LoadedImage | null>(null);
   const [quad, setQuad] = useState<Quad | null>(null);
-  const [curve, setCurve] = useState(0);
+  const [guides, setGuides] = useState<CurveGuides | null>(null);
   const [showGrid, setShowGrid] = useState(true);
   const [warped, setWarped] = useState<WarpedImage | null>(null);
   const [filter, setFilter] = useState<FilterId>("docs");
@@ -122,7 +127,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         const loaded = await load(prepared);
         setImage(loaded);
         setQuad(loaded.corners);
-        setCurve(0);
+        setGuides(defaultGuides(loaded.corners));
         setShowGrid(true);
         setA4(false);
         setA4Mode("fit");
@@ -186,7 +191,10 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     setBusy("Corrigiendo la perspectiva…");
     setError(null);
     try {
-      const result = await warp(quad, curve);
+      const result = await warp(
+        quad,
+        guides && !guidesAreStraight(guides) ? guides : null,
+      );
       setWarped(result);
       setFilteredPreview(null);
       setStep("filter");
@@ -195,19 +203,36 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     } finally {
       setBusy(null);
     }
-  }, [quad, cornersValid, curve, warp]);
+  }, [quad, cornersValid, guides, warp]);
 
   const handleAdjust = useCallback(() => {
     if (!image) return;
     setQuad(image.corners);
+    setGuides(defaultGuides(image.corners));
     setStep("adjust");
   }, [image]);
+
+  const handleQuadChange = useCallback(
+    (next: Quad) => {
+      if (quad) {
+        setGuides((current) => (current ? refitGuides(current, quad, next) : current));
+      }
+      setQuad(next);
+    },
+    [quad],
+  );
+
+  const resetGuides = useCallback(() => {
+    if (quad) setGuides(defaultGuides(quad));
+  }, [quad]);
+
+  const flatPage = guidesAreStraight(guides);
 
   const handleRestart = useCallback(() => {
     setStep("capture");
     setImage(null);
     setQuad(null);
-    setCurve(0);
+    setGuides(null);
     setShowGrid(true);
     setWarped(null);
     setFilteredPreview(null);
@@ -399,17 +424,17 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         />
       )}
 
-      {step === "adjust" && image && previewUrl && quad && (
+      {step === "adjust" && image && previewUrl && quad && guides && (
         <section className="mt-6 grid gap-4 lg:grid-cols-[1.25fr_0.75fr]">
           <CornerEditor
             src={previewUrl}
             width={image.previewWidth}
             height={image.previewHeight}
             quad={quad}
-            curve={curve}
+            guides={guides}
             showGrid={showGrid}
-            onChange={setQuad}
-            onCurve={setCurve}
+            onChange={handleQuadChange}
+            onGuides={setGuides}
           />
 
           <div className="flex flex-col rounded-3xl border border-line bg-white/75 p-4 sm:p-5">
@@ -437,39 +462,27 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
                 Dos líneas verticales y dos horizontales para alinear el texto.
               </p>
 
-              <label className="mt-3 block border-t border-line pt-3">
+              <div className="mt-3 border-t border-line pt-3">
                 <span className="flex items-baseline justify-between gap-3">
                   <span className="text-xs font-semibold text-ink/70">
-                    Curvatura del papel
+                    Guías de curvatura
                   </span>
                   <span className="text-[11px] font-medium text-ink/45">
-                    {Math.round(curve * 100)}%
+                    {flatPage ? "Hoja plana" : "Se aplanará"}
                   </span>
                 </span>
-                <input
-                  type="range"
-                  min={-25}
-                  max={25}
-                  step={1}
-                  value={Math.round(curve * 100)}
-                  onChange={(event) =>
-                    setCurve(clampCurve(Number(event.target.value) / 100))
-                  }
-                  aria-label="Curvatura del papel"
-                  className="mt-2 w-full accent-teal"
-                />
-              </label>
-              <div className="mt-2 flex items-center justify-between gap-2">
-                <p className="text-[11px] leading-relaxed text-ink/45">
-                  Arrastra el punto central si el lomo curva las líneas.
+                <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
+                  Dos líneas a 1/3 y 2/3 de la hoja, con tres puntos cada una.
+                  Si el papel está doblado, arrastra los puntos sobre un
+                  renglón de texto para aplanarlo.
                 </p>
-                {curve !== 0 && (
+                {!flatPage && (
                   <button
                     type="button"
-                    onClick={() => setCurve(0)}
-                    className="shrink-0 rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
+                    onClick={resetGuides}
+                    className="mt-2 rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
                   >
-                    Quitar
+                    Restablecer guías
                   </button>
                 )}
               </div>

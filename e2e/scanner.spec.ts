@@ -84,7 +84,7 @@ test("reconoce texto y genera un PDF buscable", async ({ page }) => {
   await expect(page.getByText(/coincidencia/i)).toBeVisible();
 });
 
-test("usa cuadrícula, curvatura, PDF directo y JPG A4", async ({ page }) => {
+test("usa cuadrícula, guías de curvatura, PDF directo y JPG A4", async ({ page }) => {
   test.setTimeout(240_000);
 
   const ocrRequests: string[] = [];
@@ -117,15 +117,44 @@ test("usa cuadrícula, curvatura, PDF directo y JPG A4", async ({ page }) => {
   await grid.uncheck();
   await expect(editor.locator("svg line")).toHaveCount(0);
 
-  const curve = page.getByLabel("Curvatura del papel");
-  await curve.focus();
-  for (let index = 0; index < 10; index += 1) {
-    await curve.press("ArrowRight");
-  }
-  await expect(page.getByText("10%", { exact: true })).toBeVisible();
+  // Dos guías de curvatura (1/3 y 2/3) con tres puntos arrastrables cada una.
+  await expect(editor.locator("svg path[data-guide]")).toHaveCount(2);
+  await expect(page.getByRole("slider", { name: /^Guía / })).toHaveCount(6);
+  await expect(page.getByText("Hoja plana")).toBeVisible();
+
+  const middle = page.getByRole("slider", {
+    name: "Guía superior, punto central",
+  });
+  const before = Number(await middle.getAttribute("aria-valuenow"));
+  const leftBefore = await page
+    .getByRole("slider", { name: "Guía superior, punto izquierdo" })
+    .getAttribute("aria-valuenow");
+
+  const box = await middle.boundingBox();
+  if (!box) throw new Error("El punto central de la guía no es visible");
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2 + 40, {
+    steps: 8,
+  });
+  await page.mouse.up();
+
+  await expect
+    .poll(async () => Number(await middle.getAttribute("aria-valuenow")))
+    .toBeGreaterThan(before + 10);
   await expect(
-    page.getByRole("slider", { name: /Punto de curvatura/i }),
-  ).toHaveAttribute("aria-valuenow", "10");
+    page.getByRole("slider", { name: "Guía superior, punto izquierdo" }),
+  ).toHaveAttribute("aria-valuenow", leftBefore ?? "");
+  await expect(page.getByText("Se aplanará")).toBeVisible();
+
+  // El teclado también mueve los puntos.
+  const right = page.getByRole("slider", {
+    name: "Guía inferior, punto derecho",
+  });
+  const rightBefore = Number(await right.getAttribute("aria-valuenow"));
+  await right.focus();
+  await right.press("ArrowUp");
+  await expect(right).toHaveAttribute("aria-valuenow", String(rightBefore - 4));
 
   await page.getByRole("button", { name: /Enderezar documento/i }).click();
   await expect(

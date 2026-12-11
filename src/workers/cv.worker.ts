@@ -442,53 +442,178 @@ function detectQuad(
   return { corners, confidence };
 }
 
-/**
- * Corrige la curvatura vertical de la página con un desplazamiento sinusoidal
- * por columna: el centro se mueve `curve * alto` y los bordes quedan fijos.
- * `curve` positivo endereza un texto que cae hacia abajo en el centro.
- */
-function unwarpCurve(cv: CV, src: any, curve: number): any {
-  const height = src.rows;
-  const width = src.cols;
-  if (Math.abs(curve) < 0.002 || height < 2 || width < 2) return src;
+// --- Guías de curvatura -----------------------------------------------------
+// Copias locales de src/vision/curve.ts (probadas allí): este worker clásico no
+// puede importar módulos en tiempo de ejecución.
 
-  const amplitude = curve * height;
-  const columns = new Float32Array(width);
-  for (let x = 0; x < width; x += 1) {
-    columns[x] =
-      amplitude * Math.sin((Math.PI * x) / Math.max(1, width - 1));
+interface GuideLine {
+  left: Point;
+  middle: Point;
+  right: Point;
+}
+
+type CurveGuides = [GuideLine, GuideLine];
+
+const STRAIGHT_TOLERANCE = 0.002;
+const GUIDE_SAMPLES = 96;
+
+function guideSag(line: GuideLine): number {
+  const dx = line.right.x - line.left.x;
+  const dy = line.right.y - line.left.y;
+  const chord = Math.hypot(dx, dy);
+  if (chord < 1e-6) return 0;
+  const cross =
+    (line.middle.x - line.left.x) * dy - (line.middle.y - line.left.y) * dx;
+  return Math.abs(cross) / (chord * chord);
+}
+
+function guidesAreStraight(guides: CurveGuides | null | undefined): boolean {
+  if (!guides) return true;
+  return guides.every((line) => guideSag(line) < STRAIGHT_TOLERANCE);
+}
+
+function sampleGuide(line: GuideLine, samples: number): Point[] {
+  const control = {
+    x: 2 * line.middle.x - (line.left.x + line.right.x) / 2,
+    y: 2 * line.middle.y - (line.left.y + line.right.y) / 2,
+  };
+  const points: Point[] = [];
+  for (let index = 0; index <= samples; index += 1) {
+    const t = index / samples;
+    const u = 1 - t;
+    points.push({
+      x: u * u * line.left.x + 2 * u * t * control.x + t * t * line.right.x,
+      y: u * u * line.left.y + 2 * u * t * control.y + t * t * line.right.y,
+    });
   }
+  return points;
+}
 
-  // Se amplía el lienzo lo suficiente para que la curvatura no recorte el
-  // documento y los huecos se rellenan de blanco (papel), no con bordes
-  // repetidos. La ampliación evita perder el título al subir el centro.
-  const maxShift = Math.ceil(Math.abs(amplitude));
-  const outputHeight = height + maxShift * 2;
+function applyHomography(matrix: ArrayLike<number>, point: Point): Point {
+  const w = matrix[6] * point.x + matrix[7] * point.y + matrix[8];
+  const safe = Math.abs(w) < 1e-12 ? 1e-12 : w;
+  return {
+    x: (matrix[0] * point.x + matrix[1] * point.y + matrix[2]) / safe,
+    y: (matrix[3] * point.x + matrix[4] * point.y + matrix[5]) / safe,
+  };
+}
 
-  // Se remapea por franjas verticales: los mapas de una imagen de 4096 px
-  // ocupan más de 130 MB y el WebView de Android puede quedarse sin memoria.
-  const corrected = new cv.Mat(outputHeight, width, src.type());
+function columnProfile(
+  points: Point[],
+  width: number,
+): { base: Float32Array; shift: Float32Array } {
+  const base = new Float32Array(width);
+  const shift = new Float32Array(width);
+  if (points.length < 2 || width < 1) return { base, shift };
+
+  const first = points[0];
+  const last = points[points.length - 1];
+  const span = last.x - first.x;
+  const chordAt = (x: number): number =>
+    Math.abs(span) < 1e-6
+      ? (first.y + last.y) / 2
+      : first.y + ((x - first.x) / span) * (last.y - first.y);
+
+  const samples = points
+    .map((point) => ({ x: point.x, d: point.y - chordAt(point.x) }))
+    .sort((a, b) => a.x - b.x);
+
+  let cursor = 0;
+  for (let x = 0; x < width; x += 1) {
+    base[x] = chordAt(x);
+    if (x <= samples[0].x || x >= samples[samples.length - 1].x) {
+      shift[x] = 0;
+      continue;
+    }
+    while (cursor < samples.length - 2 && samples[cursor + 1].x < x) {
+      cursor += 1;
+    }
+    const a = samples[cursor];
+    const b = samples[cursor + 1];
+    const t = b.x - a.x < 1e-6 ? 0 : (x - a.x) / (b.x - a.x);
+    shift[x] = a.d + (b.d - a.d) * t;
+  }
+  return { base, shift };
+}
+
+function matrixValues(mat: any): number[] {
+  const data = mat.data64F && mat.data64F.length >= 9 ? mat.data64F : mat.data32F;
+  return Array.from(data as ArrayLike<number>).slice(0, 9);
+}
+
+/**
+ * Endereza y aplana a la vez una hoja doblada. Cada guía se lleva al espacio
+ * enderezado con la homografía de las esquinas; por columna se mide cuánto se
+ * separa de su cuerda y ese desplazamiento se interpola (y prolonga) entre las
+ * dos guías. El mapa final apunta directamente a la foto original, así que el
+ * aplanado no pierde resolución ni recorta lo que quedó fuera del marco.
+ */
+function warpQuadWithGuides(
+  cv: CV,
+  src: any,
+  guides: CurveGuides,
+  outWidth: number,
+  outHeight: number,
+  sourcePoints: any,
+  destinationPoints: any,
+): any {
+  const forward = cv.getPerspectiveTransform(sourcePoints, destinationPoints);
+  const inverse = cv.getPerspectiveTransform(destinationPoints, sourcePoints);
+  const toOutput = matrixValues(forward);
+  const toSource = matrixValues(inverse);
+  forward.delete();
+  inverse.delete();
+
+  const [top, bottom] = guides.map((line) =>
+    columnProfile(
+      sampleGuide(line, GUIDE_SAMPLES).map((point) =>
+        applyHomography(toOutput, point),
+      ),
+      outWidth,
+    ),
+  );
+  const minGap = Math.max(4, outHeight * 0.05);
+
+  const output = new cv.Mat(outHeight, outWidth, src.type());
   const border = new cv.Scalar(255, 255, 255, 255);
   const tileWidth = 512;
 
   try {
-    for (let start = 0; start < width; start += tileWidth) {
-      const currentWidth = Math.min(tileWidth, width - start);
-      const mapX = new cv.Mat(outputHeight, currentWidth, cv.CV_32FC1);
-      const mapY = new cv.Mat(outputHeight, currentWidth, cv.CV_32FC1);
+    for (let start = 0; start < outWidth; start += tileWidth) {
+      const currentWidth = Math.min(tileWidth, outWidth - start);
+      const mapX = new cv.Mat(outHeight, currentWidth, cv.CV_32FC1);
+      const mapY = new cv.Mat(outHeight, currentWidth, cv.CV_32FC1);
+      const mapXData = mapX.data32F;
+      const mapYData = mapY.data32F;
 
-      for (let y = 0; y < outputHeight; y += 1) {
-        const row = y * currentWidth;
-        for (let i = 0; i < currentWidth; i += 1) {
-          const x = start + i;
-          mapX.data32F[row + i] = x;
-          mapY.data32F[row + i] = y - maxShift + columns[x];
+      for (let i = 0; i < currentWidth; i += 1) {
+        const x = start + i;
+        const topBase = top.base[x];
+        const topShift = top.shift[x];
+        const gap = bottom.base[x] - topBase;
+        const slope = gap < minGap ? 0 : (bottom.shift[x] - topShift) / gap;
+        const flat = gap < minGap ? (topShift + bottom.shift[x]) / 2 : 0;
+
+        const a = toSource[0] * x + toSource[2];
+        const b = toSource[3] * x + toSource[5];
+        const c = toSource[6] * x + toSource[8];
+
+        for (let y = 0; y < outHeight; y += 1) {
+          const rectifiedY =
+            gap < minGap
+              ? y + flat
+              : y + topShift + slope * (y - topBase);
+          const w = c + toSource[7] * rectifiedY;
+          const safe = Math.abs(w) < 1e-12 ? 1e-12 : w;
+          const index = y * currentWidth + i;
+          mapXData[index] = (a + toSource[1] * rectifiedY) / safe;
+          mapYData[index] = (b + toSource[4] * rectifiedY) / safe;
         }
       }
 
       const tile = new cv.Mat();
-      const region = corrected.roi(
-        new cv.Rect(start, 0, currentWidth, outputHeight),
+      const region = output.roi(
+        new cv.Rect(start, 0, currentWidth, outHeight),
       );
       try {
         cv.remap(
@@ -496,7 +621,7 @@ function unwarpCurve(cv: CV, src: any, curve: number): any {
           tile,
           mapX,
           mapY,
-          cv.INTER_LINEAR,
+          cv.INTER_CUBIC,
           cv.BORDER_CONSTANT,
           border,
         );
@@ -509,15 +634,20 @@ function unwarpCurve(cv: CV, src: any, curve: number): any {
       }
     }
   } catch (error) {
-    corrected.delete();
+    output.delete();
     throw error;
   }
 
-  src.delete();
-  return corrected;
+  return output;
 }
 
-function warpQuad(cv: CV, src: any, quad: Quad, curve = 0): any {
+function warpQuad(
+  cv: CV,
+  src: any,
+  quad: Quad,
+  guides: CurveGuides | null = null,
+): any {
+
   const [topLeft, topRight, bottomRight, bottomLeft] = quad;
   const width = Math.max(
     Math.hypot(topRight.x - topLeft.x, topRight.y - topLeft.y),
@@ -553,6 +683,24 @@ function warpQuad(cv: CV, src: any, quad: Quad, curve = 0): any {
     outHeight - 1,
   ]);
 
+  if (!guidesAreStraight(guides)) {
+    try {
+      return warpQuadWithGuides(
+        cv,
+        src,
+        guides as CurveGuides,
+        outWidth,
+        outHeight,
+        sourcePoints,
+        destinationPoints,
+      );
+    } finally {
+      sourcePoints.delete();
+      destinationPoints.delete();
+    }
+  }
+
+  // Hoja plana: el enderezado de siempre, sin cambios.
   const transform = cv.getPerspectiveTransform(
     sourcePoints,
     destinationPoints,
@@ -571,7 +719,7 @@ function warpQuad(cv: CV, src: any, quad: Quad, curve = 0): any {
   sourcePoints.delete();
   destinationPoints.delete();
   transform.delete();
-  return unwarpCurve(cv, output, curve);
+  return output;
 }
 
 async function decodeBitmap(blob: Blob): Promise<ImageBitmap> {
@@ -637,7 +785,7 @@ async function handleLoad(request: { id: number; blob: Blob }): Promise<void> {
 async function handleWarp(request: {
   id: number;
   corners: Quad;
-  curve?: number;
+  guides?: CurveGuides | null;
 }): Promise<void> {
   if (!sourceMat || !previewMat) {
     throw new Error("Primero hay que cargar una imagen");
@@ -653,7 +801,19 @@ async function handleWarp(request: {
     y: point.y * scaleY,
   })) as Quad;
 
-  warpedMat = warpQuad(cv, sourceMat, sourceCorners, request.curve ?? 0);
+  const scalePoint = (point: Point): Point => ({
+    x: point.x * scaleX,
+    y: point.y * scaleY,
+  });
+  const sourceGuides = request.guides
+    ? (request.guides.map((line) => ({
+        left: scalePoint(line.left),
+        middle: scalePoint(line.middle),
+        right: scalePoint(line.right),
+      })) as CurveGuides)
+    : null;
+
+  warpedMat = warpQuad(cv, sourceMat, sourceCorners, sourceGuides);
   warpedPreviewMat = resizeToMax(cv, warpedMat, MAX_FILTER_PREVIEW_SIDE);
   const preview = await matToJpeg(warpedPreviewMat, 0.9);
 

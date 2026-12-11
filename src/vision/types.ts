@@ -1,3 +1,4 @@
+import type { CurveGuides } from "./curve";
 import type { Quad } from "./geometry";
 
 export const FILTERS = [
@@ -65,7 +66,12 @@ export interface WarpedImage {
 
 export type WorkerRequest =
   | { id: number; type: "load"; blob: Blob }
-  | { id: number; type: "warp"; corners: Quad; curve: number }
+  | {
+      id: number;
+      type: "warp";
+      corners: Quad;
+      guides: CurveGuides | null;
+    }
   | {
       id: number;
       type: "filterPreview";
@@ -92,7 +98,7 @@ export type WorkerResponse =
 
 export type WorkerRequestInput =
   | { type: "load"; blob: Blob }
-  | { type: "warp"; corners: Quad; curve: number }
+  | { type: "warp"; corners: Quad; guides: CurveGuides | null }
   | {
       type: "filterPreview";
       filter: FilterId;

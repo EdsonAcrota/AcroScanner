@@ -6,6 +6,7 @@ import type {
   WorkerResponse,
 } from "../../vision/types";
 import type { ColorMode, FilterId, FilterParams } from "../../vision/types";
+import type { CurveGuides } from "../../vision/curve";
 import { orderCorners, type Quad } from "../../vision/geometry";
 
 type LoadedResponse = Extract<WorkerResponse, { type: "loaded" }>;
@@ -21,7 +22,10 @@ interface PendingRequest {
 
 export interface CvWorkerApi {
   load: (blob: Blob) => Promise<LoadedImage>;
-  warp: (corners: Quad, curve?: number) => Promise<WarpedImage>;
+  warp: (
+    corners: Quad,
+    guides?: CurveGuides | null,
+  ) => Promise<WarpedImage>;
   filterPreview: (
     filter: FilterId,
     colorMode: ColorMode,
@@ -123,11 +127,11 @@ export function useCvWorker(): CvWorkerApi {
   );
 
   const warp = useCallback(
-    async (corners: Quad, curve = 0) => {
+    async (corners: Quad, guides: CurveGuides | null = null) => {
       const response = await request<WarpedResponse>({
         type: "warp",
         corners,
-        curve,
+        guides,
       });
       return {
         preview: response.preview,

@@ -1,16 +1,20 @@
 import { useRef, type PointerEvent as ReactPointerEvent } from "react";
 import { clampPoint, type Point, type Quad } from "../../vision/geometry";
-import { clampCurve, curveHandleY, curveOffset } from "../../vision/curve";
+import {
+  guideControl,
+  type CurveGuides,
+  type GuidePointKey,
+} from "../../vision/curve";
 
 interface CornerEditorProps {
   src: string;
   width: number;
   height: number;
   quad: Quad;
-  curve: number;
+  guides: CurveGuides;
   showGrid: boolean;
   onChange: (quad: Quad) => void;
-  onCurve: (curve: number) => void;
+  onGuides: (guides: CurveGuides) => void;
 }
 
 const CORNER_LABELS = [
@@ -20,23 +24,35 @@ const CORNER_LABELS = [
   "Esquina inferior izquierda",
 ];
 
+const GUIDE_NAMES = ["superior", "inferior"] as const;
+const GUIDE_POINT_KEYS: GuidePointKey[] = ["left", "middle", "right"];
+const GUIDE_POINT_NAMES: Record<GuidePointKey, string> = {
+  left: "punto izquierdo",
+  middle: "punto central",
+  right: "punto derecho",
+};
+
+interface GuideHandle {
+  line: 0 | 1;
+  key: GuidePointKey;
+}
+
 export function CornerEditor({
   src,
   width,
   height,
   quad,
-  curve,
+  guides,
   showGrid,
   onChange,
-  onCurve,
+  onGuides,
 }: CornerEditorProps) {
   const svgRef = useRef<SVGSVGElement>(null);
   const draggingRef = useRef<number | null>(null);
-  const draggingCurveRef = useRef(false);
+  const draggingGuideRef = useRef<GuideHandle | null>(null);
 
   const unit = Math.max(10, Math.min(width, height) * 0.024);
   const stroke = Math.max(3, unit * 0.16);
-  const curveY = curveHandleY(height, curve);
 
   const pointFromEvent = (event: ReactPointerEvent): Point => {
     const rect = svgRef.current?.getBoundingClientRect();
@@ -60,11 +76,18 @@ export function CornerEditor({
     onChange(next);
   };
 
+  const moveGuidePoint = ({ line, key }: GuideHandle, point: Point) => {
+    const next = guides.map((current, index) =>
+      index === line ? { ...current, [key]: point } : current,
+    ) as CurveGuides;
+    onGuides(next);
+  };
+
   const handleMove = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (draggingCurveRef.current) {
+    const guide = draggingGuideRef.current;
+    if (guide) {
       event.preventDefault();
-      const point = pointFromEvent(event);
-      onCurve(clampCurve((point.y - height / 2) / height));
+      moveGuidePoint(guide, pointFromEvent(event));
       return;
     }
 
@@ -76,13 +99,13 @@ export function CornerEditor({
 
   const stopDragging = () => {
     draggingRef.current = null;
-    draggingCurveRef.current = false;
+    draggingGuideRef.current = null;
   };
 
-  const handleKey = (
-    index: number,
+  const keyMove = (
+    current: Point,
     event: React.KeyboardEvent<SVGCircleElement>,
-  ) => {
+  ): Point | null => {
     const step = event.shiftKey ? 24 : 4;
     const delta: Record<string, Point> = {
       ArrowLeft: { x: -step, y: 0 },
@@ -91,34 +114,33 @@ export function CornerEditor({
       ArrowDown: { x: 0, y: step },
     };
     const move = delta[event.key];
-    if (!move) return;
+    if (!move) return null;
     event.preventDefault();
-    const current = quad[index];
-    moveCorner(
-      index,
-      clampPoint(
-        { x: current.x + move.x, y: current.y + move.y },
-        width,
-        height,
-      ),
+    return clampPoint(
+      { x: current.x + move.x, y: current.y + move.y },
+      width,
+      height,
     );
   };
 
-  const handleCurveKey = (event: React.KeyboardEvent<SVGCircleElement>) => {
-    const step = event.shiftKey ? 0.05 : 0.01;
-    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-    event.preventDefault();
-    onCurve(clampCurve(curve + (event.key === "ArrowUp" ? -step : step)));
+  const handleKey = (
+    index: number,
+    event: React.KeyboardEvent<SVGCircleElement>,
+  ) => {
+    const next = keyMove(quad[index], event);
+    if (next) moveCorner(index, next);
   };
 
-  const guidePoints = Array.from({ length: 33 }, (_, index) => {
-    const x = (index / 32) * width;
-    const y = height / 2 + curveOffset(index / 32, curve) * height;
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(" ");
+  const handleGuideKey = (
+    handle: GuideHandle,
+    event: React.KeyboardEvent<SVGCircleElement>,
+  ) => {
+    const next = keyMove(guides[handle.line][handle.key], event);
+    if (next) moveGuidePoint(handle, next);
+  };
 
   return (
-    <div className="relative overflow-hidden rounded-2xl bg-ink/85">
+    <div className="relative self-start overflow-hidden rounded-2xl bg-ink/85">
       <img
         src={src}
         alt="Vista previa del documento capturado"
@@ -168,57 +190,66 @@ export function CornerEditor({
           strokeLinejoin="round"
         />
 
-        <polyline
-          pointerEvents="none"
-          points={guidePoints}
-          fill="none"
-          stroke="#fbbf24"
-          strokeWidth={stroke * 0.7}
-          strokeDasharray={`${unit} ${unit * 0.7}`}
-          opacity={Math.abs(curve) < 0.002 ? 0.45 : 0.95}
-        />
+        {guides.map((line, lineIndex) => {
+          const control = guideControl(line);
+          return (
+            <path
+              key={`guide-${lineIndex}`}
+              data-guide={GUIDE_NAMES[lineIndex]}
+              pointerEvents="none"
+              d={`M ${line.left.x} ${line.left.y} Q ${control.x} ${control.y} ${line.right.x} ${line.right.y}`}
+              fill="none"
+              stroke="#fbbf24"
+              strokeWidth={stroke * 0.7}
+              strokeDasharray={`${unit} ${unit * 0.7}`}
+              strokeLinecap="round"
+            />
+          );
+        })}
 
-        <g
-          style={{ cursor: "ns-resize" }}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            draggingCurveRef.current = true;
-            event.currentTarget.setPointerCapture(event.pointerId);
-          }}
-        >
-          <circle
-            cx={width / 2}
-            cy={curveY}
-            r={unit * 2.4}
-            fill="transparent"
-            role="slider"
-            aria-label="Punto de curvatura de la página"
-            aria-valuemin={-25}
-            aria-valuemax={25}
-            aria-valuenow={Math.round(curve * 100)}
-            tabIndex={0}
-            className="outline-none focus-visible:stroke-amber-300 focus-visible:stroke-2"
-            onKeyDown={handleCurveKey}
-          />
-          <circle
-            cx={width / 2}
-            cy={curveY}
-            r={unit * 1.05}
-            fill="#fff7ed"
-            stroke="#d97706"
-            strokeWidth={stroke}
-            className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
-          />
-          <path
-            d={`M ${width / 2 - unit * 0.45} ${curveY} q ${unit * 0.45} ${-unit * 0.35} ${unit * 0.9} 0`}
-            fill="none"
-            stroke="#b45309"
-            strokeWidth={stroke * 0.7}
-            strokeLinecap="round"
-            className="pointer-events-none"
-          />
-        </g>
+        {guides.map((line, lineIndex) =>
+          GUIDE_POINT_KEYS.map((key) => {
+            const point = line[key];
+            const handle: GuideHandle = {
+              line: lineIndex as 0 | 1,
+              key,
+            };
+            return (
+              <g key={`guide-${lineIndex}-${key}`}>
+                <circle
+                  cx={point.x}
+                  cy={point.y}
+                  r={unit * 0.8}
+                  fill="#fff7ed"
+                  stroke="#d97706"
+                  strokeWidth={stroke}
+                  className="pointer-events-none drop-shadow-[0_1px_2px_rgba(0,0,0,0.5)]"
+                />
+                <circle
+                  cx={point.x}
+                  cy={point.y}
+                  r={unit * 1.9}
+                  fill="transparent"
+                  role="slider"
+                  aria-label={`Guía ${GUIDE_NAMES[lineIndex]}, ${GUIDE_POINT_NAMES[key]}`}
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(height)}
+                  aria-valuenow={Math.round(point.y)}
+                  aria-valuetext={`x ${Math.round(point.x)}, y ${Math.round(point.y)}`}
+                  tabIndex={0}
+                  className="cursor-grab touch-none outline-none active:cursor-grabbing focus-visible:stroke-amber-300 focus-visible:stroke-2"
+                  onPointerDown={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    draggingGuideRef.current = handle;
+                    event.currentTarget.setPointerCapture(event.pointerId);
+                  }}
+                  onKeyDown={(event) => handleGuideKey(handle, event)}
+                />
+              </g>
+            );
+          }),
+        )}
 
         {quad.map((point, index) => (
           <g key={index}>
@@ -263,7 +294,7 @@ export function CornerEditor({
       </svg>
 
       <p className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-ink/70 to-transparent px-3 pb-2 pt-8 text-center text-[11px] font-medium text-white/85">
-        Ajusta las esquinas y, si el papel está curvado, el punto central
+        Ajusta las esquinas y, si el papel está doblado, lleva los puntos de las guías sobre un renglón
       </p>
     </div>
   );
