@@ -5,8 +5,6 @@ import {
   CheckIcon,
   CloseIcon,
   LoaderIcon,
-  RotateIcon,
-  SparklesIcon,
 } from "../../components/icons";
 import {
   isNativeApp,
@@ -25,7 +23,6 @@ import {
   addGuide,
   defaultEdges,
   isFlat,
-  MAX_GUIDES,
   refitEdges,
   refitGuides,
   type CurveGuide,
@@ -40,6 +37,7 @@ import {
   type A4Settings,
 } from "../../vision/paper";
 import {
+  DEFAULT_FILTER,
   DEFAULT_FILTER_PARAMS,
   type ColorMode,
   type FilterId,
@@ -49,7 +47,7 @@ import {
   type WarpedImage,
 } from "../../vision/types";
 import { CaptureStep } from "./CaptureStep";
-import { CornerEditor } from "./CornerEditor";
+import { AdjustStep } from "./AdjustStep";
 import { FilterStep } from "./FilterStep";
 import { useCvWorker } from "./useCvWorker";
 
@@ -111,7 +109,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
   const [verticalGuides, setVerticalGuides] = useState<CurveGuide[]>([]);
   const [showGrid, setShowGrid] = useState(true);
   const [warped, setWarped] = useState<WarpedImage | null>(null);
-  const [filter, setFilter] = useState<FilterId>("docs");
+  const [filter, setFilter] = useState<FilterId>(DEFAULT_FILTER);
   const [colorMode, setColorMode] = useState<ColorMode>("color");
   const [params, setParams] = useState<FilterParams>(DEFAULT_FILTER_PARAMS);
   /** Encuadre en hoja A4: se recuerda la última elección (apagado al inicio). */
@@ -364,18 +362,10 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     if (quad) setGuides((current) => addGuide(current, quad));
   }, [quad]);
 
-  const removeGuide = useCallback((index: number) => {
-    setGuides((current) => current.filter((_, i) => i !== index));
-  }, []);
-
   const handleAddVerticalGuide = useCallback(() => {
     if (quad)
       setVerticalGuides((current) => addGuide(current, quad, "vertical"));
   }, [quad]);
-
-  const removeVerticalGuide = useCallback((index: number) => {
-    setVerticalGuides((current) => current.filter((_, i) => i !== index));
-  }, []);
 
   const handleRestart = useCallback(() => {
     setStep("capture");
@@ -387,7 +377,7 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
     setShowGrid(true);
     setWarped(null);
     setFilteredPreview(null);
-    setFilter("docs");
+    setFilter(DEFAULT_FILTER);
     setColorMode("color");
     setParams(DEFAULT_FILTER_PARAMS);
     setHistory([]);
@@ -492,6 +482,149 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
   const stepIndex = STEPS.findIndex((item) => item.id === step);
   const displayUrl = step === "filter" ? (filteredUrl ?? warpedUrl) : null;
 
+  const errorBox = error && (
+    <div
+      role="alert"
+      className="flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-700 shadow-lg"
+    >
+      <p>{error}</p>
+      <button
+        type="button"
+        onClick={() => setError(null)}
+        aria-label="Cerrar aviso"
+        className="shrink-0 rounded-md p-1 transition hover:bg-red-100"
+      >
+        <CloseIcon className="h-4 w-4" />
+      </button>
+    </div>
+  );
+  const stepLabels = STEPS.map((item) => item.label);
+
+  const overlays = (
+    <>
+      {busy && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-ink/25 px-6 backdrop-blur-sm"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-white px-8 py-7 shadow-xl">
+            <LoaderIcon className="h-7 w-7 animate-spin text-teal" />
+            <p className="text-sm font-medium text-ink/70">{busy}</p>
+          </div>
+        </div>
+      )}
+
+      {toast && (
+        <div
+          role="status"
+          className="fixed inset-x-4 bottom-20 z-[60] mx-auto flex max-w-sm items-center gap-2.5 rounded-xl bg-ink px-4 py-3 text-sm font-medium text-white shadow-xl sm:inset-x-auto sm:bottom-6 sm:right-6"
+        >
+          <CheckIcon className="h-4 w-4 text-emerald-300" />
+          {toast}
+        </div>
+      )}
+    </>
+  );
+
+  if (step === "adjust" && image && previewUrl && quad && edges) {
+    return (
+      <>
+        <AdjustStep
+          title={STEP_TITLES.adjust}
+          steps={stepLabels}
+          stepIndex={stepIndex}
+          onExit={onExit}
+          notice={errorBox}
+          image={image}
+          previewUrl={previewUrl}
+          quad={quad}
+          edges={edges}
+          guides={guides}
+          verticalGuides={verticalGuides}
+          showGrid={showGrid}
+          busy={busy !== null}
+          cornersValid={cornersValid}
+          flatPage={flatPage}
+          edgesCurved={edgesCurved}
+          onShowGrid={setShowGrid}
+          onQuad={handleQuadChange}
+          onEdges={setEdges}
+          onGuides={setGuides}
+          onVerticalGuides={setVerticalGuides}
+          onStraightenEdges={straightenEdges}
+          onAddGuide={handleAddGuide}
+          onAddVerticalGuide={handleAddVerticalGuide}
+          onRotate={(direction) => void handleRotate(direction)}
+          onWarp={() => void handleWarp()}
+          onRestart={handleRestart}
+        />
+        {overlays}
+      </>
+    );
+  }
+
+  if (step === "filter" && warped) {
+    return (
+      <>
+        <FilterStep
+          title={STEP_TITLES.filter}
+          steps={stepLabels}
+          stepIndex={stepIndex}
+          onExit={onExit}
+          notice={errorBox}
+          ocrPanel={
+            <OcrPanel
+              key={`${filter}-${colorMode}-${JSON.stringify(params)}-${JSON.stringify(a4)}`}
+              baseName={baseName}
+              onToast={setToast}
+              onSaveToLibrary={async (ocr) => {
+                const image = await renderFinalImage();
+                await saveScan({
+                  title: baseName,
+                  image: image.blob,
+                  width: image.width,
+                  height: image.height,
+                  ocrText: ocr?.text ?? "",
+                  ocrWords: ocr?.words,
+                });
+                setToast("Documento guardado en la biblioteca");
+              }}
+              getFinalImage={renderFinalImage}
+            />
+          }
+          previewUrl={displayUrl}
+          originalUrl={warpedUrl}
+          width={warped.width}
+          height={warped.height}
+          filter={filter}
+          colorMode={colorMode}
+          params={params}
+          a4={a4}
+          a4Layout={a4Layout}
+          refreshing={refreshing}
+          exporting={exporting}
+          onFilter={(next) => changeFinish({ filter: next })}
+          onColorMode={(next) => changeFinish({ colorMode: next })}
+          onParams={(next, mergeKey) =>
+            changeFinish({ params: next }, mergeKey ?? null)
+          }
+          onPickColor={(x, y) => void handlePickColor(x, y)}
+          canUndo={history.length > 0}
+          onUndo={handleUndo}
+          onA4={(next, mergeKey) =>
+            changeFinish({ a4: next }, mergeKey ?? null)
+          }
+          onSaveJpg={() => void handleSave()}
+          onSavePdf={() => void handleSavePdf()}
+          onAdjust={handleAdjust}
+          onRestart={handleRestart}
+        />
+        {overlays}
+      </>
+    );
+  }
+
   return (
     <main className="mx-auto w-full max-w-5xl px-4 pb-16 pt-6 sm:px-8 sm:pt-8">
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -552,369 +685,17 @@ export function ScannerScreen({ onExit }: ScannerScreenProps) {
         })}
       </ol>
 
-      {error && (
-        <div
-          role="alert"
-          className="mt-4 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-xs leading-relaxed text-red-700"
-        >
-          <p>{error}</p>
-          <button
-            type="button"
-            onClick={() => setError(null)}
-            aria-label="Cerrar aviso"
-            className="shrink-0 rounded-md p-1 transition hover:bg-red-100"
-          >
-            <CloseIcon className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+      {errorBox && <div className="mt-4">{errorBox}</div>}
 
-      {step === "capture" && (
-        <CaptureStep
-          native={native}
-          busy={busy !== null}
-          onFile={handleFile}
-          onNativeCamera={() => void handleNativeCamera()}
-          onNativeGallery={() => void handleNativeGallery()}
-        />
-      )}
+      <CaptureStep
+        native={native}
+        busy={busy !== null}
+        onFile={handleFile}
+        onNativeCamera={() => void handleNativeCamera()}
+        onNativeGallery={() => void handleNativeGallery()}
+      />
 
-      {step === "adjust" && image && previewUrl && quad && edges && (
-        <section className="mt-6 grid gap-4 lg:grid-cols-[1.25fr_0.75fr]">
-          <CornerEditor
-            src={previewUrl}
-            width={image.previewWidth}
-            height={image.previewHeight}
-            quad={quad}
-            edges={edges}
-            guides={guides}
-            verticalGuides={verticalGuides}
-            showGrid={showGrid}
-            onChange={handleQuadChange}
-            onEdges={setEdges}
-            onGuides={setGuides}
-            onVerticalGuides={setVerticalGuides}
-          />
-
-          <div className="flex flex-col rounded-3xl border border-line bg-white/75 p-4 sm:p-5">
-            <div className="mb-4 rounded-xl border border-line bg-paper/60 p-3">
-              <span className="text-xs font-semibold text-ink/70">
-                Orientación
-              </span>
-              <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
-                Si la foto quedó de lado o de cabeza, gírala antes de ajustar
-                las esquinas.
-              </p>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => void handleRotate("left")}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1.5 text-[11px] font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
-                >
-                  <RotateIcon className="h-3.5 w-3.5" />
-                  Girar a la izquierda
-                </button>
-                <button
-                  type="button"
-                  disabled={busy !== null}
-                  onClick={() => void handleRotate("right")}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-line bg-white px-2 py-1.5 text-[11px] font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
-                >
-                  <RotateIcon className="h-3.5 w-3.5 -scale-x-100" />
-                  Girar a la derecha
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <h2 className="text-sm font-semibold">Cuatro esquinas</h2>
-              <p className="mt-1 text-xs leading-relaxed text-ink/55">
-                Mueve los puntos hasta que el marco abrace solo el papel.
-                Corregiremos la inclinación al continuar.
-              </p>
-            </div>
-
-            <div className="mt-4 rounded-xl border border-line bg-paper/60 p-3">
-              <label className="flex items-center justify-between gap-3">
-                <span className="text-xs font-semibold text-ink/70">
-                  Cuadrícula guía
-                </span>
-                <input
-                  type="checkbox"
-                  checked={showGrid}
-                  onChange={(event) => setShowGrid(event.target.checked)}
-                  className="h-4 w-4 accent-teal"
-                />
-              </label>
-              <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
-                Dos líneas verticales y dos horizontales para alinear el texto.
-              </p>
-
-              <div className="mt-3 border-t border-line pt-3">
-                <span className="flex items-baseline justify-between gap-3">
-                  <span className="text-xs font-semibold text-ink/70">
-                    Curvatura de los bordes
-                  </span>
-                  <span className="text-[11px] font-medium text-ink/45">
-                    {flatPage ? "Hoja plana" : "Se aplanará"}
-                  </span>
-                </span>
-                <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
-                  Cada lado del marco tiene un rombo en su centro. Si el borde
-                  del papel está curvado, arrástralo sobre el borde.
-                </p>
-                {edgesCurved && (
-                  <button
-                    type="button"
-                    onClick={straightenEdges}
-                    className="mt-2 rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
-                  >
-                    Enderezar bordes
-                  </button>
-                )}
-              </div>
-
-              <GuideList
-                title="Líneas guía horizontales"
-                help="Opcional. Lleva sus tres puntos sobre un renglón de texto: en el resultado quedará como una línea horizontal recta."
-                chip="Guía"
-                removeLabel="Quitar línea guía"
-                addLabel="+ Agregar línea horizontal"
-                tone="amber"
-                count={guides.length}
-                onAdd={handleAddGuide}
-                onRemove={removeGuide}
-                onClear={() => setGuides([])}
-              />
-
-              <GuideList
-                title="Líneas guía verticales"
-                help="Opcional. Lleva sus tres puntos sobre un margen o una columna: en el resultado quedará como una línea vertical recta."
-                chip="Vertical"
-                removeLabel="Quitar línea guía vertical"
-                addLabel="+ Agregar línea vertical"
-                tone="sky"
-                count={verticalGuides.length}
-                onAdd={handleAddVerticalGuide}
-                onRemove={removeVerticalGuide}
-                onClear={() => setVerticalGuides([])}
-              />
-            </div>
-
-            <ul className="mt-4 space-y-2 text-xs text-ink/60">
-              <li className="flex items-center justify-between gap-3 rounded-lg bg-paper/70 px-3 py-2">
-                <span>Resolución original</span>
-                <span className="font-semibold text-ink/80">
-                  {image.width} × {image.height}
-                </span>
-              </li>
-              <li className="flex items-center justify-between gap-3 rounded-lg bg-paper/70 px-3 py-2">
-                <span>Detección</span>
-                <span className="font-semibold text-ink/80">
-                  {image.confidence >= 0.8
-                    ? "Automática"
-                    : image.confidence >= 0.4
-                      ? "Aproximada"
-                      : "Manual"}
-                </span>
-              </li>
-            </ul>
-
-            {!cornersValid && (
-              <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs leading-relaxed text-amber-700">
-                El marco se cruza o es demasiado pequeño. Ajusta las esquinas
-                para continuar.
-              </p>
-            )}
-
-            <div className="mt-3 flex items-start gap-2 rounded-xl bg-mint/50 px-3 py-2.5 text-xs leading-relaxed text-teal">
-              <SparklesIcon className="mt-0.5 h-4 w-4 shrink-0" />
-              {image.confidence >= 0.8
-                ? "Detectamos el documento automáticamente."
-                : "Ajusta manualmente las esquinas para un mejor resultado."}
-            </div>
-
-            <div className="mt-auto space-y-2 pt-5">
-              <button
-                type="button"
-                disabled={!cornersValid || busy !== null}
-                onClick={() => void handleWarp()}
-                className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-teal px-4 py-3 text-sm font-semibold text-white shadow-[0_18px_35px_-24px_rgba(15,118,110,1)] transition hover:bg-teal/90 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {busy ? (
-                  <LoaderIcon className="h-4 w-4 animate-spin" />
-                ) : (
-                  <CheckIcon className="h-4 w-4" />
-                )}
-                Enderezar documento
-              </button>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={handleRestart}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-line bg-white px-3 py-2.5 text-xs font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-60"
-              >
-                <ArrowLeftIcon className="h-3.5 w-3.5" />
-                Elegir otra imagen
-              </button>
-            </div>
-          </div>
-        </section>
-      )}
-
-      {step === "filter" && warped && (
-        <>
-          <FilterStep
-            previewUrl={displayUrl}
-            originalUrl={warpedUrl}
-            width={warped.width}
-            height={warped.height}
-            filter={filter}
-            colorMode={colorMode}
-            params={params}
-            a4={a4}
-            a4Layout={a4Layout}
-            refreshing={refreshing}
-            exporting={exporting}
-            onFilter={(next) => changeFinish({ filter: next })}
-            onColorMode={(next) => changeFinish({ colorMode: next })}
-            onParams={(next, mergeKey) =>
-              changeFinish({ params: next }, mergeKey ?? null)
-            }
-            onPickColor={(x, y) => void handlePickColor(x, y)}
-            canUndo={history.length > 0}
-            onUndo={handleUndo}
-            onA4={(next, mergeKey) =>
-              changeFinish({ a4: next }, mergeKey ?? null)
-            }
-            onSaveJpg={() => void handleSave()}
-            onSavePdf={() => void handleSavePdf()}
-            onAdjust={handleAdjust}
-            onRestart={handleRestart}
-          />
-          <OcrPanel
-            key={`${filter}-${colorMode}-${JSON.stringify(params)}-${JSON.stringify(a4)}`}
-            baseName={baseName}
-            onToast={setToast}
-            onSaveToLibrary={async (ocr) => {
-              const image = await renderFinalImage();
-              await saveScan({
-                title: baseName,
-                image: image.blob,
-                width: image.width,
-                height: image.height,
-                ocrText: ocr?.text ?? "",
-                ocrWords: ocr?.words,
-              });
-              setToast("Documento guardado en la biblioteca");
-            }}
-            getFinalImage={renderFinalImage}
-          />
-        </>
-      )}
-
-      {busy && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-paper/80 px-6 backdrop-blur-sm"
-          role="status"
-          aria-live="polite"
-        >
-          <div className="flex flex-col items-center gap-3 rounded-2xl border border-line bg-white px-8 py-7 shadow-xl">
-            <LoaderIcon className="h-7 w-7 animate-spin text-teal" />
-            <p className="text-sm font-medium text-ink/70">{busy}</p>
-          </div>
-        </div>
-      )}
-
-      {toast && (
-        <div
-          role="status"
-          className="fixed inset-x-4 bottom-5 z-50 mx-auto flex max-w-sm items-center gap-2.5 rounded-xl bg-ink px-4 py-3 text-sm font-medium text-white shadow-xl sm:inset-x-auto sm:right-6"
-        >
-          <CheckIcon className="h-4 w-4 text-emerald-300" />
-          {toast}
-        </div>
-      )}
+      {overlays}
     </main>
-  );
-}
-
-const GUIDE_TONES = {
-  amber:
-    "border-amber-200 bg-amber-50 text-amber-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700",
-  sky: "border-sky-200 bg-sky-50 text-sky-700 hover:border-red-200 hover:bg-red-50 hover:text-red-700",
-} as const;
-
-/** Lista de líneas guía de un tipo: agregar, quitar una o quitar todas. */
-function GuideList({
-  title,
-  help,
-  chip,
-  removeLabel,
-  addLabel,
-  tone,
-  count,
-  onAdd,
-  onRemove,
-  onClear,
-}: {
-  title: string;
-  help: string;
-  chip: string;
-  removeLabel: string;
-  addLabel: string;
-  tone: keyof typeof GUIDE_TONES;
-  count: number;
-  onAdd: () => void;
-  onRemove: (index: number) => void;
-  onClear: () => void;
-}) {
-  return (
-    <div className="mt-3 border-t border-line pt-3">
-      <span className="flex items-baseline justify-between gap-3">
-        <span className="text-xs font-semibold text-ink/70">{title}</span>
-        <span className="text-[11px] font-medium text-ink/45">
-          {count === 0 ? "Ninguna" : `${count} de ${MAX_GUIDES}`}
-        </span>
-      </span>
-      <p className="mt-1 text-[11px] leading-relaxed text-ink/45">{help}</p>
-      {count > 0 && (
-        <ul className="mt-2 flex flex-wrap gap-1.5">
-          {Array.from({ length: count }, (_, index) => (
-            <li key={index}>
-              <button
-                type="button"
-                onClick={() => onRemove(index)}
-                aria-label={`${removeLabel} ${index + 1}`}
-                className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-semibold transition ${GUIDE_TONES[tone]}`}
-              >
-                {chip} {index + 1}
-                <CloseIcon className="h-3 w-3" />
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className="mt-2 flex flex-wrap gap-2">
-        <button
-          type="button"
-          disabled={count >= MAX_GUIDES}
-          onClick={onAdd}
-          className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal disabled:opacity-50"
-        >
-          {addLabel}
-        </button>
-        {count > 1 && (
-          <button
-            type="button"
-            onClick={onClear}
-            className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/60 transition hover:border-teal/40 hover:text-teal"
-          >
-            Quitar todas
-          </button>
-        )}
-      </div>
-    </div>
   );
 }

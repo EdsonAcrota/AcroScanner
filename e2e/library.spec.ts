@@ -26,6 +26,8 @@ test("guarda un escaneo en la biblioteca y exporta su PDF", async ({ page }) => 
     page.getByText("Documento guardado en la biblioteca"),
   ).toBeVisible({ timeout: 60_000 });
 
+  // El editor ocupa toda la pantalla: se sale con la flecha de inicio.
+  await page.getByRole("button", { name: "Volver al inicio" }).click();
   await page
     .getByRole("navigation", { name: "Secciones" })
     .getByRole("button", { name: "Biblioteca" })

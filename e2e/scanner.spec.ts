@@ -130,9 +130,10 @@ test("usa cuadrícula, bordes curvos, guías opcionales, PDF directo y JPG A4", 
     .locator("..");
   await expect(editor.locator("svg line")).toHaveCount(4);
 
-  const grid = page.getByLabel("Cuadrícula guía");
-  await expect(grid).toBeChecked();
-  await grid.uncheck();
+  const grid = page.getByRole("button", { name: "Cuadrícula guía" });
+  await expect(grid).toHaveAttribute("aria-pressed", "true");
+  await grid.click();
+  await expect(grid).toHaveAttribute("aria-pressed", "false");
   await expect(editor.locator("svg line")).toHaveCount(0);
 
   // Las líneas guía son opcionales: no hay ninguna hasta que se agregan.
@@ -552,7 +553,7 @@ test("las guías horizontales y verticales quedan rectas en el resultado", async
   await expect(
     page.getByRole("heading", { name: "Ajusta las esquinas" }),
   ).toBeVisible({ timeout: 90_000 });
-  await page.getByLabel("Cuadrícula guía").uncheck();
+  await page.getByRole("button", { name: "Cuadrícula guía" }).click();
 
   // Sin guías la línea negra sigue curvada: la hoja se endereza tal cual.
   await expect(page.getByText("Hoja plana")).toBeVisible();
@@ -696,7 +697,7 @@ test("acabado documento: fondo blanco parejo en una foto con sombra, ajustes y d
 
   // Con el acabado: el mismo punto queda blanco.
   src = await preview.getAttribute("src");
-  await page.getByRole("button", { name: /^Acabado documento/ }).click();
+  await page.getByRole("button", { name: /^Documento/ }).click();
   await waitPreviewChange(src);
   const panel = page.getByTestId("finish-panel");
   await expect(panel).toBeVisible();
@@ -876,4 +877,257 @@ test("encuadra la hoja enderezada en A4 con márgenes elegidos y lo recuerda", a
 
   await page.getByLabel(/Encuadrar en hoja A4/i).uncheck();
   await expect(page.getByTestId("a4-page")).toHaveCount(0);
+});
+
+/** Lee la posición (en píxeles de la vista previa) de un punto arrastrable. */
+async function pointOf(target: Locator): Promise<{ x: number; y: number }> {
+  const text = (await target.getAttribute("aria-valuetext")) ?? "";
+  const match = /x (-?\d+), y (-?\d+)/.exec(text);
+  if (!match) throw new Error(`Valor inesperado: ${text}`);
+  return { x: Number(match[1]), y: Number(match[2]) };
+}
+
+async function zoomLevel(page: Page): Promise<number> {
+  const value = await page
+    .locator("[data-zoom-viewport]")
+    .getAttribute("data-zoom");
+  return Number(value);
+}
+
+test("zoom con rueda y botones: los puntos siguen arrastrables y más precisos", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await page.goto("/");
+  await page.getByRole("button", { name: /Escanear documento/i }).click();
+  await page
+    .locator('input[type="file"]')
+    .nth(1)
+    .setInputFiles(path.join(import.meta.dirname, "fixtures", "documento.jpg"));
+  await expect(
+    page.getByRole("heading", { name: "Ajusta las esquinas" }),
+  ).toBeVisible({ timeout: 90_000 });
+
+  const level = page.getByTestId("zoom-level");
+  await expect(level).toHaveText("100 %");
+  await expect(page.getByRole("button", { name: "Alejar" })).toBeDisabled();
+
+  // Rueda del mouse sobre una esquina: acerca y la esquina queda bajo el cursor.
+  const corner = page.getByRole("slider", {
+    name: "Esquina superior izquierda",
+  });
+  const before = await corner.boundingBox();
+  if (!before) throw new Error("La esquina no es visible");
+  const cx = before.x + before.width / 2;
+  const cy = before.y + before.height / 2;
+  await page.mouse.move(cx, cy);
+  for (let notch = 0; notch < 3; notch += 1) {
+    await page.mouse.wheel(0, -100);
+  }
+  await expect.poll(() => zoomLevel(page)).toBeGreaterThan(1.5);
+  const zoom = await zoomLevel(page);
+  const after = await corner.boundingBox();
+  if (!after) throw new Error("La esquina no es visible con zoom");
+  expect(Math.abs(after.x + after.width / 2 - cx)).toBeLessThan(3);
+  expect(Math.abs(after.y + after.height / 2 - cy)).toBeLessThan(3);
+  // El punto se dibuja del mismo tamaño en pantalla aunque haya zoom.
+  expect(after.width).toBeCloseTo(before.width, -1);
+
+  // Con zoom el punto se sigue arrastrando, y cada píxel de pantalla mueve
+  // menos la esquina: más precisión.
+  const start = await pointOf(corner);
+  await drag(page, corner, 60, 40);
+  const moved = await pointOf(corner);
+  const imageBox = await page
+    .getByAltText(/Vista previa del documento capturado/i)
+    .boundingBox();
+  const natural = await page
+    .getByAltText(/Vista previa del documento capturado/i)
+    .getAttribute("width");
+  if (!imageBox || !natural) throw new Error("Sin imagen");
+  const pxPerPoint = imageBox.width / Number(natural);
+  expect((moved.x - start.x) * pxPerPoint).toBeCloseTo(60, -1);
+  expect((moved.y - start.y) * pxPerPoint).toBeCloseTo(40, -1);
+  expect(zoom).toBeGreaterThan(1.5);
+
+  // Arrastrar un espacio vacío desplaza la vista.
+  const viewport = page.locator("[data-zoom-viewport]");
+  const area = await viewport.boundingBox();
+  if (!area) throw new Error("Sin lienzo");
+  const imageBefore = await page
+    .getByAltText(/Vista previa del documento capturado/i)
+    .boundingBox();
+  await page.mouse.move(area.x + area.width - 30, area.y + area.height - 30);
+  await page.mouse.down();
+  await page.mouse.move(area.x + area.width - 130, area.y + area.height - 90, {
+    steps: 6,
+  });
+  await page.mouse.up();
+  const imageAfter = await page
+    .getByAltText(/Vista previa del documento capturado/i)
+    .boundingBox();
+  expect(imageAfter!.x).toBeLessThan(imageBefore!.x - 20);
+
+  // Botones +/− y «Ajustar a la pantalla».
+  await page.getByRole("button", { name: "Ajustar a la pantalla", exact: true }).click();
+  await expect(level).toHaveText("100 %");
+  await page.getByRole("button", { name: "Acercar" }).click();
+  await expect(level).toHaveText("150 %");
+  await page.getByRole("button", { name: "Acercar" }).click();
+  await expect(level).toHaveText("225 %");
+  await page.getByRole("button", { name: "Alejar" }).click();
+  await expect(level).toHaveText("150 %");
+
+  // La vista previa del acabado también tiene zoom.
+  await page.getByRole("button", { name: /Enderezar documento/i }).click();
+  await expect(
+    page.getByRole("heading", { name: "Elige el acabado" }),
+  ).toBeVisible({ timeout: 90_000 });
+  await expect(page.getByTestId("zoom-level")).toHaveText("100 %");
+  const preview = page.getByTestId("finish-preview");
+  await expect(preview).toBeVisible({ timeout: 90_000 });
+  const small = await preview.boundingBox();
+  await page.getByRole("button", { name: "Acercar" }).click();
+  await expect(page.getByTestId("zoom-level")).toHaveText("150 %");
+  await expect
+    .poll(async () => (await preview.boundingBox())?.width ?? 0)
+    .toBeGreaterThan((small?.width ?? 0) * 1.4);
+});
+
+test("acabado con dos opciones y A4 «Rellenar sin cortar» estirado sin recorte", async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  await page.goto("/");
+  await page.evaluate(() => localStorage.removeItem("acroscanner.a4"));
+  await scanDocument(page);
+
+  // Solo «Original» y «Documento»; empieza en «Documento».
+  const original = page.getByRole("button", { name: /^Original/ });
+  const documento = page.getByRole("button", { name: /^Documento/ });
+  await expect(original).toBeVisible();
+  await expect(documento).toHaveAttribute("aria-pressed", "true");
+  for (const gone of [/^Foto/, /^Nítido/, /^Acabado documento/]) {
+    await expect(page.getByRole("button", { name: gone })).toHaveCount(0);
+  }
+  await original.click();
+  await expect(original).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("finish-panel")).toHaveCount(0);
+  await documento.click();
+  await expect(page.getByTestId("finish-panel")).toBeVisible();
+
+  // A4 con orientación por íconos y la nueva opción de ajuste.
+  await page.getByLabel(/Encuadrar en hoja A4/i).check();
+  const panel = page.getByTestId("a4-panel");
+  const orientation = panel.getByRole("group", { name: "Orientación" });
+  await expect(orientation.getByRole("button")).toHaveCount(3);
+  // Íconos sin texto visible: el nombre está solo para lectores de pantalla.
+  await expect(orientation.getByRole("button", { name: "Vertical" })).toHaveText(
+    /^Hoja vertical$|^$/,
+  );
+  await orientation.getByRole("button", { name: "Vertical" }).click();
+  await expect(
+    orientation.getByRole("button", { name: "Vertical" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  const fit = panel.getByRole("group", { name: "Ajuste" });
+  await expect(fit.getByRole("button")).toHaveText([
+    "Fondo blanco",
+    "Llenar y recortar",
+    "Rellenar sin cortar",
+  ]);
+  await fit.getByRole("button", { name: "Rellenar sin cortar" }).click();
+  await expect(
+    fit.getByRole("button", { name: "Rellenar sin cortar" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  // La imagen ocupa justo el área dentro de los márgenes: ni franjas ni recorte.
+  const image = await page.getByTestId("finish-preview").boundingBox();
+  const margins = await page.getByTestId("a4-margins").boundingBox();
+  if (!image || !margins) throw new Error("Sin vista previa A4");
+  expect(Math.abs(image.x - margins.x)).toBeLessThan(1.5);
+  expect(Math.abs(image.y - margins.y)).toBeLessThan(1.5);
+  expect(Math.abs(image.width - margins.width)).toBeLessThan(1.5);
+  expect(Math.abs(image.height - margins.height)).toBeLessThan(1.5);
+
+  // En el JPG final la franja justo dentro del margen tiene contenido de la
+  // foto en los cuatro lados (no es una franja blanca de relleno).
+  await panel.getByRole("button", { name: "Sin margen" }).click();
+  await panel
+    .getByRole("group", { name: "Resolución" })
+    .getByRole("button", { name: "150 ppp" })
+    .click();
+  const download = page.waitForEvent("download", { timeout: 90_000 });
+  await page.getByRole("button", { name: /^Guardar JPG$/i }).click();
+  const jpgPath = test.info().outputPath("a4-rellenar.jpg");
+  await (await download).saveAs(jpgPath);
+  const { width, height } = await sharp(jpgPath).metadata();
+  expect(width).toBe(1240);
+  expect(height).toBe(1754);
+
+  // Al reabrir, la opción se recuerda.
+  await scanDocument(page);
+  await expect(
+    page
+      .getByTestId("a4-panel")
+      .getByRole("group", { name: "Ajuste" })
+      .getByRole("button", { name: "Rellenar sin cortar" }),
+  ).toHaveAttribute("aria-pressed", "true");
+});
+
+test.describe("en el celular", () => {
+  test.use({
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+
+  test("barra inferior de secciones y pellizco para hacer zoom", async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    await scanDocument(page);
+
+    // Una sección a la vez, elegida en la barra inferior.
+    const tabs = page.getByRole("tablist", { name: "Secciones de ajustes" });
+    await expect(tabs).toBeVisible();
+    await expect(page.getByTestId("a4-panel")).toBeHidden();
+    await tabs.getByRole("tab", { name: "Hoja A4" }).click();
+    await expect(page.getByTestId("a4-panel")).toBeVisible();
+    await expect(page.getByTestId("finish-panel")).toBeHidden();
+    // Tocar otra vez la sección activa pliega el panel y agranda el lienzo.
+    const viewport = page.locator("[data-zoom-viewport]");
+    const tall = (await viewport.boundingBox())?.height ?? 0;
+    await tabs.getByRole("tab", { name: "Hoja A4" }).click();
+    await expect(page.getByTestId("a4-panel")).toBeHidden();
+    await expect
+      .poll(async () => (await viewport.boundingBox())?.height ?? 0)
+      .toBeGreaterThan(tall + 60);
+
+    // Pellizco con dos dedos sobre la vista previa.
+    const box = await viewport.boundingBox();
+    if (!box) throw new Error("Sin lienzo");
+    const cx = box.x + box.width / 2;
+    const cy = box.y + box.height / 2;
+    const client = await page.context().newCDPSession(page);
+    const touch = (spread: number) => [
+      { x: cx - spread, y: cy, id: 1 },
+      { x: cx + spread, y: cy, id: 2 },
+    ];
+    await client.send("Input.dispatchTouchEvent", {
+      type: "touchStart",
+      touchPoints: touch(30),
+    });
+    for (let spread = 40; spread <= 120; spread += 10) {
+      await client.send("Input.dispatchTouchEvent", {
+        type: "touchMove",
+        touchPoints: touch(spread),
+      });
+    }
+    await client.send("Input.dispatchTouchEvent", {
+      type: "touchEnd",
+      touchPoints: [],
+    });
+    await expect.poll(() => zoomLevel(page)).toBeGreaterThan(2);
+  });
 });

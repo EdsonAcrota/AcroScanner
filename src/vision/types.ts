@@ -1,34 +1,25 @@
 import type { Curvature } from "./curve";
 import type { Quad } from "./geometry";
 
+/**
+ * Acabados disponibles: la foto enderezada tal cual o el «Acabado documento»
+ * (papel blanco parejo, texto oscuro y sellos vivos).
+ */
 export const FILTERS = [
-  {
-    id: "finish",
-    label: "Acabado documento",
-    description:
-      "Quita sombras, deja el papel blanco parejo, oscurece el texto y aviva los sellos.",
-  },
   {
     id: "original",
     label: "Original",
-    description: "La imagen tal como se capturó.",
+    description: "La foto enderezada, sin cambios de color.",
   },
   {
-    id: "photo",
-    label: "Foto",
-    description: "Niveles y contraste natural.",
-  },
-  {
-    id: "docs",
+    id: "finish",
     label: "Documento",
-    description: "Fondo blanco y texto limpio.",
-  },
-  {
-    id: "strong",
-    label: "Nítido",
-    description: "Contraste alto para documentos con letra pequeña.",
+    description: "Papel blanco parejo, texto oscuro y sellos vivos.",
   },
 ] as const;
+
+/** Acabado con el que empieza cada escaneo. */
+export const DEFAULT_FILTER: FilterId = "finish";
 
 export type FilterId = (typeof FILTERS)[number]["id"];
 
