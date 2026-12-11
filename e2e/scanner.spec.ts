@@ -620,3 +620,145 @@ test("las guías horizontales y verticales quedan rectas en el resultado", async
   await expect(editor.locator("svg path[data-vguide]")).toHaveCount(0);
   await expect(editor.locator("svg path[data-guide]")).toHaveCount(1);
 });
+
+/** Brillo medio (0–255) de un cuadrito de la vista previa, en coordenadas relativas. */
+async function previewBrightness(
+  page: Page,
+  rx: number,
+  ry: number,
+): Promise<{ r: number; g: number; b: number }> {
+  return page.getByTestId("finish-preview").evaluate(
+    async (node, [x, y]) => {
+      const img = node as HTMLImageElement;
+      await img.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(img, 0, 0);
+      const cx = Math.round(x * (canvas.width - 1));
+      const cy = Math.round(y * (canvas.height - 1));
+      const { data } = context.getImageData(cx - 3, cy - 3, 7, 7);
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
+      }
+      const n = data.length / 4;
+      return { r: r / n, g: g / n, b: b / n };
+    },
+    [rx, ry] as const,
+  );
+}
+
+test("acabado documento: fondo blanco parejo en una foto con sombra, ajustes y deshacer", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: /Escanear documento/i }).click();
+  await page
+    .locator('input[type="file"]')
+    .nth(1)
+    .setInputFiles(
+      path.join(import.meta.dirname, "fixtures", "sombra-sello.jpg"),
+    );
+  await expect(
+    page.getByRole("heading", { name: "Ajusta las esquinas" }),
+  ).toBeVisible({ timeout: 90_000 });
+  await page.getByRole("button", { name: /Enderezar documento/i }).click();
+  await expect(page.getByAltText(/perspectiva corregida/i)).toBeVisible({
+    timeout: 90_000,
+  });
+
+  const preview = page.getByTestId("finish-preview");
+  const waitPreviewChange = async (before: string | null) => {
+    await expect
+      .poll(async () => preview.getAttribute("src"), { timeout: 60_000 })
+      .not.toBe(before);
+    await expect(page.getByText("Aplicando")).toHaveCount(0, {
+      timeout: 60_000,
+    });
+  };
+
+  // Sin filtro: el papel de la esquina inferior izquierda está en sombra.
+  let src = await preview.getAttribute("src");
+  await page.getByRole("button", { name: /^Original/ }).click();
+  await waitPreviewChange(src);
+  const shadowBefore = await previewBrightness(page, 0.06, 0.8);
+  expect(shadowBefore.g).toBeLessThan(200);
+
+  // Con el acabado: el mismo punto queda blanco.
+  src = await preview.getAttribute("src");
+  await page.getByRole("button", { name: /^Acabado documento/ }).click();
+  await waitPreviewChange(src);
+  const panel = page.getByTestId("finish-panel");
+  await expect(panel).toBeVisible();
+  const shadowAfter = await previewBrightness(page, 0.06, 0.8);
+  expect(shadowAfter.r).toBeGreaterThan(240);
+  expect(shadowAfter.g).toBeGreaterThan(240);
+  expect(shadowAfter.b).toBeGreaterThan(240);
+
+  // Valores por defecto de la explicación.
+  const black = page.getByRole("slider", { name: "Punto negro" });
+  await expect(black).toHaveValue("90");
+  await expect(page.getByRole("slider", { name: "Punto blanco" })).toHaveValue(
+    "232",
+  );
+  await expect(page.getByRole("slider", { name: "Gamma" })).toHaveValue("1.35");
+  await expect(page.getByRole("slider", { name: "Saturación" })).toHaveValue(
+    "1.1",
+  );
+  await expect(
+    page.getByRole("slider", { name: "Nitidez del acabado" }),
+  ).toHaveValue("0.4");
+
+  // Ajustar, reforzar solo el azul y deshacer.
+  await black.fill("120");
+  await page.getByRole("checkbox", { name: /Reforzar solo el azul/ }).check();
+  await expect(page.getByRole("slider", { name: "Saturación" })).toHaveValue(
+    "1.5",
+  );
+  const undo = page.getByRole("button", { name: "Deshacer" });
+  await undo.click();
+  await expect(
+    page.getByRole("checkbox", { name: /Reforzar solo el azul/ }),
+  ).not.toBeChecked();
+  await expect(black).toHaveValue("120");
+  await page.getByRole("button", { name: "Valores por defecto" }).click();
+  await expect(black).toHaveValue("90");
+
+  // Blanco y negro: sin saturación y solo blanco o negro.
+  src = await preview.getAttribute("src");
+  await page.getByRole("button", { name: "B/N", exact: true }).click();
+  await waitPreviewChange(src);
+  await expect(page.getByRole("slider", { name: "Saturación" })).toHaveCount(0);
+  const bw = await previewBrightness(page, 0.06, 0.8);
+  expect(bw.g).toBeGreaterThan(240);
+  await page.getByRole("button", { name: "Color", exact: true }).click();
+
+  // El JPG final (tamaño completo) también sale con el papel blanco.
+  const download = page.waitForEvent("download", { timeout: 90_000 });
+  await page.getByRole("button", { name: /^Guardar JPG$/i }).click();
+  const jpgPath = test.info().outputPath("acabado.jpg");
+  await (await download).saveAs(jpgPath);
+  const image = sharp(jpgPath);
+  const { width, height } = await image.metadata();
+  const { data, info } = await image
+    .extract({
+      left: Math.round((width ?? 0) * 0.04),
+      top: Math.round((height ?? 0) * 0.78),
+      width: 12,
+      height: 12,
+    })
+    .raw()
+    .toBuffer({ resolveWithObject: true });
+  const mean =
+    data.reduce((sum, value) => sum + value, 0) /
+    (info.width * info.height * info.channels);
+  expect(mean).toBeGreaterThan(240);
+});
