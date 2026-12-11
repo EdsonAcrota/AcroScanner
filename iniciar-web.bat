@@ -21,12 +21,9 @@ if not exist node_modules (
 )
 
 echo Iniciando AcroScanner en http://localhost:5173
-echo Pulsa Ctrl+C para detener el servidor.
 echo.
 
-if not defined ACROSCANNER_NO_BROWSER (
-  start "" cmd /c "timeout /t 4 >nul & start http://localhost:5173"
-)
-
-call npm run dev
+rem Sirve la version compilada y abre el navegador apenas responde.
+rem Si el codigo cambio, la compila una sola vez antes de abrir.
+node scripts\serve.mjs
 pause

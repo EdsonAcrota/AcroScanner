@@ -109,7 +109,9 @@ export type WorkerRequest =
       colorMode: ColorMode;
       params: FilterParams;
     }
-  | { id: number; type: "reset" };
+  | { id: number; type: "reset" }
+  /** Precarga OpenCV en segundo plano; no recibe respuesta. */
+  | { id: number; type: "warmup"; opencvUrl: string };
 
 export type WorkerResponse =
   | ({ id: number; ok: true; type: "loaded" } & LoadedImage)
