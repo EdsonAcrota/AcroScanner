@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   clampPoint,
+  clampToArea,
   isConvex,
   orderCorners,
   outputSize,
@@ -102,6 +103,17 @@ describe("outputSize", () => {
 describe("clampPoint y scaleQuad", () => {
   it("mantiene el punto dentro de la imagen", () => {
     expect(clampPoint({ x: -5, y: 120 }, 100, 100)).toEqual({ x: 0, y: 99 });
+  });
+
+  it("deja el punto en el margen alrededor de la foto, sin pasarse", () => {
+    expect(clampToArea({ x: -5, y: 108 }, 100, 100, 10)).toEqual({
+      x: -5,
+      y: 108,
+    });
+    expect(clampToArea({ x: -50, y: 300 }, 100, 100, 10)).toEqual({
+      x: -10,
+      y: 110,
+    });
   });
 
   it("escala las cuatro esquinas", () => {

@@ -884,8 +884,10 @@ function warpQuad(
     transform,
     new cv.Size(outWidth, outHeight),
     cv.INTER_CUBIC,
-    cv.BORDER_REPLICATE,
-    new cv.Scalar(),
+    // Si una esquina quedó fuera de la foto (en el margen del editor), esa
+    // zona sale blanca como el papel en lugar de repetir el borde.
+    cv.BORDER_CONSTANT,
+    new cv.Scalar(255, 255, 255, 255),
   );
 
   sourcePoints.delete();
