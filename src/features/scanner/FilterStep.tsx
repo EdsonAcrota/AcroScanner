@@ -11,11 +11,14 @@ import {
 } from "../../components/icons";
 import { rgbToHex } from "../../vision/enhance";
 import {
+  BLUE_ONLY_SATURATION,
   COLOR_MODES,
+  DEFAULT_FINISH_PARAMS,
   FILTERS,
   type ColorMode,
   type FilterId,
   type FilterParams,
+  type FinishParams,
 } from "../../vision/types";
 import type { A4Mode } from "../../vision/paper";
 
@@ -53,6 +56,7 @@ interface RangeFieldProps {
   value: number;
   min: number;
   max: number;
+  step?: number;
   disabled?: boolean;
   onChange: (value: number) => void;
 }
@@ -63,6 +67,7 @@ function RangeField({
   value,
   min,
   max,
+  step,
   disabled,
   onChange,
 }: RangeFieldProps) {
@@ -78,6 +83,7 @@ function RangeField({
         type="range"
         min={min}
         max={max}
+        step={step}
         value={value}
         disabled={disabled}
         aria-label={label}
@@ -201,7 +207,7 @@ export function FilterStep({
                 disabled={saving}
                 onClick={() => onFilter(option.id)}
                 aria-pressed={active}
-                className={`rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
+                className={`${option.id === "finish" ? "col-span-2 " : ""}rounded-xl border p-3 text-left transition disabled:cursor-not-allowed disabled:opacity-60 ${
                   active
                     ? "border-teal bg-teal text-white shadow-[0_12px_25px_-18px_rgba(15,118,110,0.9)]"
                     : "border-line bg-paper/60 hover:border-teal/40 hover:bg-white"
@@ -248,6 +254,17 @@ export function FilterStep({
             })}
           </div>
         </div>
+
+        {filter === "finish" && (
+          <FinishPanel
+            finish={params.finish}
+            blackAndWhite={colorMode === "gray"}
+            disabled={saving}
+            onChange={(finish, mergeKey) =>
+              onParams({ ...params, finish }, mergeKey)
+            }
+          />
+        )}
 
         <div className="mt-4 rounded-xl border border-line bg-paper/50 px-3.5 py-3">
           <label className="flex items-start gap-3">
@@ -530,5 +547,134 @@ export function FilterStep({
         </div>
       </div>
     </section>
+  );
+}
+
+interface FinishPanelProps {
+  finish: FinishParams;
+  blackAndWhite: boolean;
+  disabled: boolean;
+  onChange: (finish: FinishParams, mergeKey?: string) => void;
+}
+
+/** Ajustes del «Acabado documento». */
+function FinishPanel({
+  finish,
+  blackAndWhite,
+  disabled,
+  onChange,
+}: FinishPanelProps) {
+  const isDefault =
+    JSON.stringify(finish) === JSON.stringify(DEFAULT_FINISH_PARAMS);
+  const set = (patch: Partial<FinishParams>, mergeKey?: string) =>
+    onChange({ ...finish, ...patch }, mergeKey);
+
+  return (
+    <div
+      className="mt-4 rounded-xl border border-line bg-paper/50 px-3.5 py-3"
+      data-testid="finish-panel"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-semibold uppercase tracking-widest text-ink/50">
+          Acabado documento
+        </span>
+        <button
+          type="button"
+          disabled={disabled || isDefault}
+          onClick={() => onChange(DEFAULT_FINISH_PARAMS)}
+          className="rounded-lg border border-line bg-white px-2 py-1 text-[11px] font-semibold text-ink/65 transition hover:border-teal/40 hover:text-teal disabled:opacity-40"
+        >
+          Valores por defecto
+        </button>
+      </div>
+      <p className="mt-1 text-[11px] leading-relaxed text-ink/45">
+        {blackAndWhite
+          ? "Blanco y negro puro: cada punto queda blanco o negro según su zona."
+          : "El papel queda blanco aunque la foto tenga sombras. Mueve los ajustes si hace falta."}
+      </p>
+
+      <div className="mt-4 space-y-4">
+        <RangeField
+          label="Punto negro"
+          hint={`${finish.blackPoint} · más alto, texto más negro`}
+          value={finish.blackPoint}
+          min={0}
+          max={160}
+          disabled={disabled}
+          onChange={(blackPoint) => set({ blackPoint }, "finish.blackPoint")}
+        />
+        <RangeField
+          label="Punto blanco"
+          hint={`${finish.whitePoint} · más bajo, fondo más limpio`}
+          value={finish.whitePoint}
+          min={150}
+          max={255}
+          disabled={disabled}
+          onChange={(whitePoint) => set({ whitePoint }, "finish.whitePoint")}
+        />
+        <RangeField
+          label="Gamma"
+          hint={`${finish.gamma.toFixed(2)} · más alto, trazos finos más oscuros`}
+          value={finish.gamma}
+          min={0.5}
+          max={2.5}
+          step={0.05}
+          disabled={disabled}
+          onChange={(gamma) => set({ gamma }, "finish.gamma")}
+        />
+        {!blackAndWhite && (
+          <>
+            <RangeField
+              label="Saturación"
+              hint={`${finish.saturation.toFixed(2)} · más alto, ${
+                finish.blueOnly ? "azul" : "color"
+              } más intenso`}
+              value={finish.saturation}
+              min={1}
+              max={2}
+              step={0.05}
+              disabled={disabled}
+              onChange={(saturation) =>
+                set({ saturation }, "finish.saturation")
+              }
+            />
+            <label className="flex items-start gap-3">
+              <input
+                type="checkbox"
+                checked={finish.blueOnly}
+                disabled={disabled}
+                onChange={(event) =>
+                  set({
+                    blueOnly: event.target.checked,
+                    saturation: event.target.checked
+                      ? BLUE_ONLY_SATURATION
+                      : DEFAULT_FINISH_PARAMS.saturation,
+                  })
+                }
+                className="mt-0.5 h-4 w-4 shrink-0 accent-teal"
+              />
+              <span>
+                <span className="block text-xs font-semibold text-ink/75">
+                  Reforzar solo el azul
+                </span>
+                <span className="mt-0.5 block text-[11px] leading-relaxed text-ink/45">
+                  Aviva los sellos y la tinta azul sin tocar los demás colores.
+                </span>
+              </span>
+            </label>
+            <RangeField
+              label="Nitidez del acabado"
+              hint={`${(1 + finish.sharpen).toFixed(2)} / −${finish.sharpen.toFixed(2)}`}
+              value={finish.sharpen}
+              min={0}
+              max={1}
+              step={0.05}
+              disabled={disabled}
+              onChange={(sharpen) => set({ sharpen }, "finish.sharpen")}
+            />
+          </>
+        )}
+      </div>
+    </div>
   );
 }

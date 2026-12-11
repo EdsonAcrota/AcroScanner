@@ -3,6 +3,12 @@ import type { Quad } from "./geometry";
 
 export const FILTERS = [
   {
+    id: "finish",
+    label: "Acabado documento",
+    description:
+      "Quita sombras, deja el papel blanco parejo, oscurece el texto y aviva los sellos.",
+  },
+  {
     id: "original",
     label: "Original",
     description: "La imagen tal como se capturó.",
@@ -40,6 +46,38 @@ export interface Rgb {
   b: number;
 }
 
+/**
+ * Ajustes del «Acabado documento»: fondo blanco parejo, curva de niveles con
+ * gamma, saturación y nitidez. Los valores por defecto son los que mejor
+ * funcionan en fotos de oficios y resoluciones con sello.
+ */
+export interface FinishParams {
+  /** Todo lo que quede igual o por debajo pasa a negro puro (0–160). */
+  blackPoint: number;
+  /** Todo lo que quede igual o por encima pasa a blanco puro (150–255). */
+  whitePoint: number;
+  /** Más de 1 oscurece los tonos medios (trazos finos, tinta clara). */
+  gamma: number;
+  /** Multiplica la saturación (1 = sin cambio). */
+  saturation: number;
+  /** Si es true, la saturación solo se aplica a los tonos azules (sellos). */
+  blueOnly: boolean;
+  /** Nitidez: salida = (1 + s)·imagen − s·desenfoque. 0 = sin cambio. */
+  sharpen: number;
+}
+
+export const DEFAULT_FINISH_PARAMS: FinishParams = {
+  blackPoint: 90,
+  whitePoint: 232,
+  gamma: 1.35,
+  saturation: 1.1,
+  blueOnly: false,
+  sharpen: 0.4,
+};
+
+/** Refuerzo de color que se propone al marcar «solo azul». */
+export const BLUE_ONLY_SATURATION = 1.5;
+
 export interface FilterParams {
   blackPoint: number;
   whitePoint: number;
@@ -51,6 +89,8 @@ export interface FilterParams {
   whiten: Rgb | null;
   /** Cuánto se parecen los colores que también pasan a blanco (5–120). */
   whitenTolerance: number;
+  /** Ajustes del filtro «Acabado documento». */
+  finish: FinishParams;
 }
 
 export const DEFAULT_FILTER_PARAMS: FilterParams = {
@@ -60,6 +100,7 @@ export const DEFAULT_FILTER_PARAMS: FilterParams = {
   sharpness: 0,
   whiten: null,
   whitenTolerance: 40,
+  finish: DEFAULT_FINISH_PARAMS,
 };
 
 export const MAX_SOURCE_SIDE = 4096;
