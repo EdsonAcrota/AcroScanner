@@ -49,7 +49,6 @@ AcroScanner/
 ├── README.md
 ├── docs/
 │   ├── 01-prompt-inicial.md
-│   ├── 02-informe-fase1.md
 │   ├── 03-plan-tecnico.md
 │   ├── 04-m0-entrega.md
 │   ├── 05-m1-entrega.md
