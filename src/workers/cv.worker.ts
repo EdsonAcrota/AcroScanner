@@ -1093,6 +1093,15 @@ async function handleExport(request: {
 scope.onmessage = (event: MessageEvent<WorkerRequest>) => {
   const request = event.data;
 
+  if (request.type === "warmup") {
+    if (request.opencvUrl) opencvUrl = request.opencvUrl;
+    // Si la precarga falla, se reintenta al cargar la primera foto.
+    getCv().catch(() => {
+      cvPromise = null;
+    });
+    return;
+  }
+
   const run = async (): Promise<void> => {
     switch (request.type) {
       case "load":

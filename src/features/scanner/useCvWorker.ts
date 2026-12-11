@@ -92,7 +92,17 @@ export function useCvWorker(): CvWorkerApi {
 
     workerRef.current = worker;
 
+    // Prepara OpenCV mientras el usuario elige la foto, sin frenar la pantalla.
+    const warmup = setTimeout(() => {
+      worker.postMessage({
+        id: 0,
+        type: "warmup",
+        opencvUrl: `${import.meta.env.BASE_URL}vendor/opencv.js`,
+      });
+    }, 300);
+
     return () => {
+      clearTimeout(warmup);
       worker.terminate();
       workerRef.current = null;
       for (const pending of pendingRequests.values()) {
