@@ -85,6 +85,26 @@ export function clampPoint(point: Point, width: number, height: number): Point {
 }
 
 /**
+ * Margen del editor de esquinas alrededor de la foto, en fracción del lado
+ * mayor. Los puntos pueden caer ahí (una esquina fuera de la foto) y así
+ * siempre quedan a la vista y se pueden agarrar.
+ */
+export const EDITOR_MARGIN = 0.12;
+
+/** Limita un punto a la foto más un margen alrededor (puede ser negativo). */
+export function clampToArea(
+  point: Point,
+  width: number,
+  height: number,
+  margin: number,
+): Point {
+  return {
+    x: Math.min(width + margin, Math.max(-margin, point.x)),
+    y: Math.min(height + margin, Math.max(-margin, point.y)),
+  };
+}
+
+/**
  * Tamaño de salida del enderezado: el mayor de los lados opuestos, con un
  * límite de píxeles para no agotar memoria en móviles.
  */

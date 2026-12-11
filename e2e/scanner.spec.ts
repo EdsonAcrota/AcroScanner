@@ -358,3 +358,92 @@ test("vuelve a ajustar los puntos sin perderlos y mejora la imagen con deshacer"
   await (await jpgDownload).saveAs(jpgPath);
   expect((await sharp(jpgPath).metadata()).format).toBe("jpeg");
 });
+
+test("los puntos se pueden llevar al margen fuera de la foto y las guías quedan encima", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: /Escanear documento/i }).click();
+  await page
+    .locator('input[type="file"]')
+    .nth(1)
+    .setInputFiles(path.join(import.meta.dirname, "fixtures", "documento.jpg"));
+  await expect(
+    page.getByRole("heading", { name: "Ajusta las esquinas" }),
+  ).toBeVisible({ timeout: 90_000 });
+
+  const photo = page.getByAltText(/Vista previa del documento capturado/i);
+  const area = page.locator("[data-editor-area]");
+  const photoBox = await photo.boundingBox();
+  const areaBox = await area.boundingBox();
+  if (!photoBox || !areaBox) throw new Error("No se ve el editor");
+  // Hay espacio alrededor de la foto para los puntos.
+  expect(photoBox.x).toBeGreaterThan(areaBox.x + 20);
+  expect(photoBox.y).toBeGreaterThan(areaBox.y + 20);
+
+  // La esquina se lleva más allá del borde de la foto: queda en el margen,
+  // con coordenadas negativas, y entera a la vista.
+  const corner = page.getByRole("slider", {
+    name: "Esquina superior izquierda",
+  });
+  await drag(page, corner, -2000, -2000);
+  const coords = async () => {
+    const text = (await corner.getAttribute("aria-valuetext")) ?? "";
+    const [, x, y] = /x (-?\d+), y (-?\d+)/.exec(text) ?? [];
+    return { x: Number(x), y: Number(y) };
+  };
+  const outside = await coords();
+  expect(outside.x).toBeLessThan(0);
+  expect(outside.y).toBeLessThan(0);
+  const cornerBox = await corner.boundingBox();
+  if (!cornerBox) throw new Error("La esquina no es visible");
+  const cx = cornerBox.x + cornerBox.width / 2;
+  const cy = cornerBox.y + cornerBox.height / 2;
+  expect(cx).toBeGreaterThan(areaBox.x);
+  expect(cy).toBeGreaterThan(areaBox.y);
+  expect(cx).toBeLessThan(photoBox.x);
+  expect(cy).toBeLessThan(photoBox.y);
+
+  // Desde el margen se puede volver a agarrar y mover.
+  await drag(page, corner, 15, 10);
+  await expect.poll(async () => (await coords()).x).toBeGreaterThan(outside.x);
+
+  // Las guías van encima del marco: el punto izquierdo de la guía se agarra
+  // aunque caiga justo sobre el rombo del borde izquierdo.
+  await page.getByRole("button", { name: /Agregar línea guía/i }).click();
+  const guideLeft = page.getByRole("slider", {
+    name: "Guía 1, punto izquierdo",
+  });
+  const leftEdge = page.getByRole("slider", {
+    name: "Curvatura del borde izquierdo",
+  });
+  // Se pone el punto de la guía justo sobre el rombo del borde.
+  await area.scrollIntoViewIfNeeded();
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const edgeBox = await leftEdge.boundingBox();
+  const guideBox = await guideLeft.boundingBox();
+  if (!edgeBox || !guideBox) throw new Error("No se ven los puntos");
+  await drag(
+    page,
+    guideLeft,
+    edgeBox.x + edgeBox.width / 2 - (guideBox.x + guideBox.width / 2),
+    edgeBox.y + edgeBox.height / 2 - (guideBox.y + guideBox.height / 2),
+  );
+  const guideBefore = await guideLeft.getAttribute("aria-valuetext");
+  const edgeBefore = await leftEdge.getAttribute("aria-valuetext");
+  await drag(page, leftEdge, 0, 30);
+  // Se movió la guía, no el borde.
+  await expect(guideLeft).not.toHaveAttribute(
+    "aria-valuetext",
+    guideBefore ?? "",
+  );
+  await expect(leftEdge).toHaveAttribute("aria-valuetext", edgeBefore ?? "");
+
+  // Y el enderezado funciona con la esquina fuera de la foto.
+  await page.getByRole("button", { name: /Enderezar documento/i }).click();
+  await expect(page.getByAltText(/perspectiva corregida/i)).toBeVisible({
+    timeout: 90_000,
+  });
+});
